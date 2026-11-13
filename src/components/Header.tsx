@@ -9,7 +9,12 @@ import {
   Settings,
   LogOut,
   User as UserIcon,
-  ArrowLeft
+  ArrowLeft,
+  HelpCircle,
+  Brain,
+  Sparkles,
+  Layers,
+  ShieldCheck
 } from 'lucide-react';
 import { Profile } from '../types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -46,6 +51,8 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const [showIOSModal, setShowIOSModal] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [hasSeenHelpNotification, setHasSeenHelpNotification] = useState(false);
   const [installSuccessToast, setInstallSuccessToast] = useState(false);
 
   const handleInstallClick = async () => {
@@ -174,6 +181,27 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
+            {/* Help & Feature Guide Button (?) */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowHelpModal(true);
+                setHasSeenHelpNotification(true);
+              }}
+              aria-label="How to use Memento (Help & Features)"
+              className="relative p-1.5 rounded-lg text-gray-600 hover:text-gray-900 hover:bg-gray-100 border border-gray-200 transition"
+              title="Help: Features & How to use Memento (?)"
+            >
+              <HelpCircle className="w-4 h-4 text-gray-700" />
+              {/* Notification pulse dot if not seen yet */}
+              {!hasSeenHelpNotification && (
+                <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                </span>
+              )}
+            </button>
+
             {/* Settings Gear Icon Button (Opens Threads & Context Drawer when in chat, or settings) */}
             <button
               type="button"
@@ -294,6 +322,121 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="fixed bottom-5 right-5 z-50 p-3 rounded-xl bg-gray-900 text-white text-xs flex items-center gap-2 shadow-lg animate-in slide-in-from-bottom">
           <CheckCircle className="w-4 h-4 text-emerald-400" />
           <span>Memento successfully installed!</span>
+        </div>
+      )}
+
+      {/* Help & Features Guide Modal */}
+      {showHelpModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowHelpModal(false);
+          }}
+        >
+          <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl bg-white border border-gray-200 shadow-2xl text-gray-900 overflow-hidden animate-in zoom-in-95">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50/60">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-gray-900 to-gray-700 flex items-center justify-center text-white shadow-xs">
+                  <Brain className="w-4 h-4 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-900">Welcome to Memento</h3>
+                  <p className="text-[11px] text-gray-500">Your multi-profile AI workspace with isolated memory</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition cursor-pointer"
+                aria-label="Close Help Modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body - Scrollable */}
+            <div className="p-6 overflow-y-auto space-y-4 text-xs text-gray-700">
+              {/* Feature 1: Dual Isolated Profiles */}
+              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
+                  <Layers className="w-4 h-4 text-blue-600" />
+                  <span>1. Dual Isolated Profiles (Workspaces)</span>
+                </div>
+                <p className="text-gray-600 text-[11.5px] leading-relaxed">
+                  Memento lets you keep separate profiles (e.g. <strong>Personal</strong> vs. <strong>Work / Coding</strong>).
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-[11px] text-gray-600 pl-1">
+                  <li>Click <strong>&larr; Switch Profile</strong> in the top header to view all workspaces.</li>
+                  <li>Click the <strong>pencil (&#9998;)</strong> icon to rename any profile anytime.</li>
+                  <li>Click <strong>+ Add Profile</strong> on the dashboard to create your second isolated workspace (up to 2 in demo).</li>
+                </ul>
+              </div>
+
+              {/* Feature 2: Strictly Isolated Memory */}
+              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>2. Isolated Profile Memory</span>
+                </div>
+                <p className="text-gray-600 text-[11.5px] leading-relaxed">
+                  Facts shared in one profile <em>never leak</em> to another. Tell your Personal profile your private preferences, and your Work profile will never know them.
+                </p>
+                <p className="text-[11px] text-gray-600">
+                  Click the <strong>Settings & Memory Context (⚙️)</strong> button in the header to view, add, or export your saved facts as JSON.
+                </p>
+              </div>
+
+              {/* Feature 3: Transparent Memory Recall */}
+              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
+                  <Sparkles className="w-4 h-4 text-purple-600" />
+                  <span>3. Transparent Memory Recall</span>
+                </div>
+                <p className="text-gray-600 text-[11.5px] leading-relaxed">
+                  Whenever Gemini generates an answer, look for the small <strong>&#9656; Used X memories</strong> accordion tray directly under the message. Click it to inspect exactly which facts the AI retrieved to personalize your response!
+                </p>
+              </div>
+
+              {/* Feature 4: Gemini 2.5 & 50-Message Limit */}
+              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
+                  <Brain className="w-4 h-4 text-amber-600" />
+                  <span>4. Realtime Streaming & Demo Quota</span>
+                </div>
+                <p className="text-gray-600 text-[11.5px] leading-relaxed">
+                  Powered by <strong>Gemini 2.5 Flash</strong> with real-time token streaming. Each user gets <strong>50 free demo messages</strong> (tracked in the header as <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-gray-200 text-gray-800">Demo: X/50</span>).
+                </p>
+                <p className="text-[11px] text-gray-600">
+                  Want unlimited chats? Click <strong>BYOK Key</strong> in the header to plug in your own free Gemini API key from Google AI Studio.
+                </p>
+              </div>
+
+              {/* Feature 5: Install PWA */}
+              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
+                  <Smartphone className="w-4 h-4 text-indigo-600" />
+                  <span>5. Mobile & Desktop App (PWA)</span>
+                </div>
+                <p className="text-gray-600 text-[11.5px] leading-relaxed">
+                  Click <strong>Install App</strong> in the header to add Memento directly to your phone or PC home screen for a fullscreen native app experience.
+                </p>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 bg-gray-50/60 border-t border-gray-100 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="w-full sm:w-auto px-5 py-2 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-medium transition cursor-pointer shadow-xs"
+              >
+                Got it, let's explore!
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </>

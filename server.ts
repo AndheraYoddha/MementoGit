@@ -23,7 +23,7 @@ const server = http.createServer(app);
 app.use(express.json({ limit: '10mb' }));
 
 const apiKey = process.env.GEMINI_API_KEY || '';
-const MAX_DEMO_MESSAGES = parseInt(process.env.MAX_DEMO_MESSAGES || '10', 10);
+const MAX_DEMO_MESSAGES = parseInt(process.env.MAX_DEMO_MESSAGES || '50', 10);
 
 // Initialize Firebase Admin for server-side token verification and Firestore quota tracking
 let adminDb: FirebaseFirestore.Firestore | null = null;
@@ -454,6 +454,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: isHmrDisabled ? false : { server }
       },
       appType: 'spa'

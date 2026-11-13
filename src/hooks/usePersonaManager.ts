@@ -146,8 +146,8 @@ export function usePersonaManager() {
   }>({
     authenticated: false,
     messageCount: 0,
-    maxMessages: 10,
-    remaining: 10,
+    maxMessages: 50,
+    remaining: 50,
     limitReached: false
   });
 
