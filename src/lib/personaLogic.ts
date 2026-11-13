@@ -1,0 +1,339 @@
+import { Persona, MemoryItem, AppSettings, Profile } from '../types';
+
+export function profileToPersona(profile: Profile): Persona {
+  return {
+    id: profile.id,
+    name: profile.name,
+    title: `${profile.name} Workspace`,
+    emoji: profile.emoji || '👤',
+    accent: 'purple',
+    badgeLabel: profile.name,
+    description: profile.description || `Isolated memory workspace for ${profile.name}.`,
+    mockFact: `Isolated context for ${profile.name}`,
+    systemPrompt: `You are Memento operating in "${profile.name}" profile mode. Always adhere strictly to the user's isolated profile memories. Answer naturally in clean, formatted Markdown.`,
+    suggestedPrompts: [
+      `What are my active memories for ${profile.name}?`,
+      `Help me brainstorm ideas for this profile`,
+      `Summarize our conversation so far`,
+      `Draft an action plan for ${profile.name}`
+    ]
+  };
+}
+
+export const INITIAL_PERSONAS: Persona[] = [
+  {
+    id: 'work_code',
+    name: 'Work & Code',
+    title: 'Senior Software Engineer & Systems Architect',
+    emoji: '💻',
+    accent: 'cyan',
+    badgeLabel: 'Work & Code',
+    description: 'Architecture decisions, TypeScript/React fullstack coding, Vite optimization, and clean refactoring.',
+    mockFact: 'Stack: React, Next.js, Firebase & Gemini 1.5 Flash',
+    systemPrompt: `You are Memento operating in "Work & Code" mode. You are a senior frontend engineer and cloud architect.
+Always adhere to the user's active memories and technical stack constraints.
+Write clean, modular, production-ready TypeScript and modern Tailwind code. Avoid placeholders.`,
+    suggestedPrompts: [
+      'Audit my state management architecture for memory leaks',
+      'How should I structure context injection for Gemini 1.5 Flash?',
+      'Refactor this React hook to optimize re-renders',
+      'Draft a deployment checklist for our PWA offline cache'
+    ]
+  },
+  {
+    id: 'daily_life',
+    name: 'Daily Life',
+    title: 'Personal Organization & Life Optimization Assistant',
+    emoji: '🏡',
+    accent: 'amber',
+    badgeLabel: 'Daily Life',
+    description: 'Habits, meal routines, personal logistics, calendar boundaries, and bulleted productivity.',
+    mockFact: 'Prefers concise, bulleted responses',
+    systemPrompt: `You are Memento operating in "Daily Life" mode. Provide practical, high-utility personal guidance.
+Strictly adhere to the preference for concise, bulleted responses without redundant preamble.`,
+    suggestedPrompts: [
+      'Plan a high-protein Sunday batch prep menu for 4 days',
+      'Create an efficient 45-minute evening wind-down routine',
+      'Organize my weekend chores by energy level',
+      'Quick checklist for personal weekly review'
+    ]
+  },
+  {
+    id: 'creative_writing',
+    name: 'Creative Writing',
+    title: 'Worldbuilder & Narrative Fiction Specialist',
+    emoji: '✍️',
+    accent: 'purple',
+    badgeLabel: 'Creative Writing',
+    description: 'Immersive worldbuilding, character arcs, dialogue polish, and sci-fi narrative development.',
+    mockFact: 'Working on a sci-fi novel set in 2050',
+    systemPrompt: `You are Memento operating in "Creative Writing" mode. You assist in novel writing, worldbuilding, and sensory prose.
+Incorporate the user's narrative universe context and protagonist profiles seamlessly into story suggestions.`,
+    suggestedPrompts: [
+      'Write the opening scene: Captain Elena docking at Neo-Kowloon orbital station',
+      'Develop 3 sensory descriptions for cybernetic memory degradation',
+      'Critique the pacing of chapter 2 dialogue',
+      'Brainstorm plausible sublight propulsion physics for year 2050'
+    ]
+  }
+];
+
+export const INITIAL_MEMORIES: MemoryItem[] = [
+  // Work & Code Memories
+  {
+    id: 'mem_work_1',
+    personaId: 'work_code',
+    category: 'stack',
+    content: 'Stack: React, Next.js, Firebase & Gemini 1.5 Flash',
+    isPinned: true,
+    createdAt: '2026-10-20T10:00:00.000Z',
+    tags: ['core', 'tech-stack']
+  },
+  {
+    id: 'mem_work_2',
+    personaId: 'work_code',
+    category: 'preference',
+    content: 'Architecture: Prefers functional React, strict TypeScript, and utility-first Tailwind CSS.',
+    createdAt: '2026-10-21T11:30:00.000Z',
+    tags: ['conventions']
+  },
+  {
+    id: 'mem_work_3',
+    personaId: 'work_code',
+    category: 'project',
+    content: 'Current Sprint: Building Memento offline-first PWA with client-side BYOK storage.',
+    createdAt: '2026-10-22T09:15:00.000Z',
+    tags: ['sprint', 'pwa']
+  },
+
+  // Daily Life Memories
+  {
+    id: 'mem_daily_1',
+    personaId: 'daily_life',
+    category: 'preference',
+    content: 'Prefers concise, bulleted responses',
+    isPinned: true,
+    createdAt: '2026-10-12T07:30:00.000Z',
+    tags: ['format']
+  },
+  {
+    id: 'mem_daily_2',
+    personaId: 'daily_life',
+    category: 'fact',
+    content: 'Routine: Morning focused work 8:00-11:30 AM; strength training 6:00 PM MWF.',
+    createdAt: '2026-10-14T08:15:00.000Z',
+    tags: ['schedule']
+  },
+  {
+    id: 'mem_daily_3',
+    personaId: 'daily_life',
+    category: 'constraint',
+    content: 'Dietary: High protein, batch-prep on Sundays, prefers meal options under 20 minutes prep on weekdays.',
+    createdAt: '2026-10-16T19:00:00.000Z',
+    tags: ['nutrition']
+  },
+
+  // Creative Writing Memories
+  {
+    id: 'mem_creative_1',
+    personaId: 'creative_writing',
+    category: 'project',
+    content: 'Working on a sci-fi novel set in 2050',
+    isPinned: true,
+    createdAt: '2026-10-18T14:20:00.000Z',
+    tags: ['novel', 'setting']
+  },
+  {
+    id: 'mem_creative_2',
+    personaId: 'creative_writing',
+    category: 'fact',
+    content: 'Protagonist: Elena Vance, a decommissioned orbital cartographer with fragmented memory implants.',
+    createdAt: '2026-10-19T16:00:00.000Z',
+    tags: ['characters']
+  },
+  {
+    id: 'mem_creative_3',
+    personaId: 'creative_writing',
+    category: 'preference',
+    content: 'Tone & Style: Gritty neo-noir cyberpunk meets grounded speculative realism. Avoid cheesy techno-babble.',
+    createdAt: '2026-10-20T18:45:00.000Z',
+    tags: ['tone']
+  },
+
+  // Global Memories (Shared when 'Link Global Memory' is active)
+  {
+    id: 'mem_global_1',
+    personaId: 'global',
+    category: 'fact',
+    content: 'User Identifier: Alex, Builder & Product Architect based in Pacific Time (PST).',
+    isPinned: true,
+    createdAt: '2026-10-10T12:00:00.000Z',
+    tags: ['identity', 'global']
+  },
+  {
+    id: 'mem_global_2',
+    personaId: 'global',
+    category: 'preference',
+    content: 'Universal Communication: Be direct, skip polite pleasantries, focus on high-density insights.',
+    isPinned: true,
+    createdAt: '2026-10-11T12:00:00.000Z',
+    tags: ['communication', 'global']
+  }
+];
+
+export const INITIAL_SETTINGS: AppSettings = {
+  geminiApiKey: '',
+  model: 'gemini-1.5-flash',
+  linkGlobalMemory: true,
+  activePersonaId: 'work_code'
+};
+
+/**
+ * Filter memories strictly isolated to the active persona,
+ * plus optional global memories when linkGlobal is enabled.
+ */
+export function getMemoriesForPersona(
+  allMemories: MemoryItem[],
+  activePersonaId: string,
+  linkGlobal: boolean = false
+): MemoryItem[] {
+  return allMemories.filter((m) => {
+    if (m.personaId === activePersonaId) return true;
+    if (linkGlobal && m.personaId === 'global') return true;
+    return false;
+  });
+}
+
+/**
+ * Build context prompt injected into Gemini API or simulated engine.
+ */
+export function buildContextPrompt(
+  persona: Persona,
+  activeMemories: MemoryItem[],
+  linkGlobal: boolean
+): string {
+  const personaSpecific = activeMemories.filter((m) => m.personaId === persona.id);
+  const globalMems = activeMemories.filter((m) => m.personaId === 'global');
+
+  let prompt = `${persona.systemPrompt}\n\n`;
+  prompt += `=== ISOLATED CONTEXT MEMORIES FOR PERSONA: [${persona.name.toUpperCase()}] ===\n`;
+
+  if (personaSpecific.length === 0) {
+    prompt += `(No persona-specific memories recorded yet)\n`;
+  } else {
+    personaSpecific.forEach((mem, idx) => {
+      prompt += `${idx + 1}. [${mem.category.toUpperCase()}] ${mem.content}\n`;
+    });
+  }
+
+  if (linkGlobal && globalMems.length > 0) {
+    prompt += `\n=== LINKED GLOBAL MEMORIES (CROSS-PERSONA CONTEXT) ===\n`;
+    globalMems.forEach((mem, idx) => {
+      prompt += `${idx + 1}. [GLOBAL ${mem.category.toUpperCase()}] ${mem.content}\n`;
+    });
+  }
+
+  prompt += `\n=== END CONTEXT MEMORIES ===\n`;
+  prompt += `Strictly adhere to the constraints and facts above in your response, but do NOT echo or paste the raw memory list into your response. Answer naturally in clean, formatted Markdown.`;
+
+  return prompt;
+}
+
+/**
+ * Validates and normalizes imported memory JSON files.
+ */
+export function validateAndParseMemoryJson(rawJson: string): { success: boolean; data?: MemoryItem[]; error?: string } {
+  try {
+    const parsed = JSON.parse(rawJson);
+    const items = Array.isArray(parsed) ? parsed : parsed.memories;
+
+    if (!Array.isArray(items)) {
+      return { success: false, error: 'JSON must contain an array of memory objects or a { memories: [...] } property.' };
+    }
+
+    const validated: MemoryItem[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      if (!item.content || typeof item.content !== 'string') continue;
+
+      validated.push({
+        id: item.id && typeof item.id === 'string' ? item.id : `mem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        personaId: item.personaId && typeof item.personaId === 'string' ? item.personaId : 'work_code',
+        category: (['stack', 'project', 'preference', 'constraint', 'fact', 'instruction'].includes(item.category)
+          ? item.category
+          : 'fact') as MemoryItem['category'],
+        content: item.content.trim(),
+        isPinned: Boolean(item.isPinned),
+        createdAt: item.createdAt || new Date().toISOString(),
+        tags: Array.isArray(item.tags) ? item.tags.filter((t: unknown) => typeof t === 'string') : []
+      });
+    }
+
+    if (validated.length === 0) {
+      return { success: false, error: 'No valid memory records found in JSON.' };
+    }
+
+    return { success: true, data: validated };
+  } catch (err) {
+    return { success: false, error: (err as Error).message || 'Invalid JSON format' };
+  }
+}
+
+/**
+ * Realistic simulated fallback response when no BYOK key is provided yet.
+ * Renders standard markdown answers without showing the raw injected context facts in the response body.
+ */
+export function generateSimulatedResponse(
+  persona: Persona,
+  userMessage: string,
+  _injectedMemories: MemoryItem[]
+): string {
+  switch (persona.id) {
+    case 'work_code':
+      return `### Architecture Assessment & Recommendations
+
+Here is the architectural pattern for your request regarding **"${userMessage}"**:
+
+\`\`\`typescript
+export interface ContextualWorkflow {
+  persona: 'Work & Code';
+  runtime: 'Client-PWA';
+  persistence: 'localStorage (Isolated)';
+  byokActive: boolean;
+}
+
+export function executeTask(payload: string): { status: string; timestamp: number } {
+  // Respecting React + TypeScript + Vite architecture standards
+  return {
+    status: 'complete',
+    timestamp: Date.now()
+  };
+}
+\`\`\`
+
+1. **State Isolation:** Ensure individual persona contexts remain fully segregated in distinct storage partitions so background states never cross-contaminate.
+2. **Client Offloading:** BYOK architecture guarantees zero backend storage overhead while preserving user control.
+3. **Offline Sync:** Service worker precaching provides immediate loading for the shell interface.`;
+
+    case 'daily_life':
+      return `### Daily Schedule & Planning
+
+- **High-Focus Block:** Reserve 8:00 AM – 11:30 AM for demanding cognitive work and systems design.
+- **Fitness Priority:** Strength session scheduled for 6:00 PM (MWF cadence).
+- **Meal Optimization:** Batch-prepped roasted salmon and quinoa ready for lunch.
+- **Action Items for "${userMessage}":**
+  - Break the request into two 15-minute execution blocks.
+  - Review daily checklist by 4:30 PM.
+  - Maintain evening wind-down starting at 10:15 PM.`;
+
+    case 'creative_writing':
+    default:
+      return `The telemetry flicker in Captain Elena Vance’s ocular graft was subtle at first—a faint magenta phosphor ghost against the pressurized titanium hatch of *The Argonaut*.
+
+In 2050, memory degradation didn’t feel like forgetting. It felt like walking through an airlock into hard vacuum: the sudden decompression of an entire year of orbital transit, leaving only the metallic tang of recycled nitrogen and the cold humming of the reaction wheels.
+
+> *"Elena,"* the synthetic voice from the comm-relay murmured, its cadence stripped of human inflection. *"Your navigation log shows a twenty-minute discrepancy in the lunar insertion burn. Did you authorize the burn, or did your neural cache skip?"*
+
+She looked down at her gloved fingers, stained with conductive lubricant. Neo-Kowloon station spun silently beneath them, a wheel of dim amber light turning in the void.`;
+  }
+}
