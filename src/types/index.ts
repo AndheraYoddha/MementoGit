@@ -37,6 +37,12 @@ export interface Profile {
 
 export const POC_MAX_PROFILES = 2;
 
+export interface ExtractedFact {
+  content: string;
+  category: MemoryCategory;
+  tags?: string[];
+}
+
 export interface ChatMessage {
   id: string;
   personaId: string;
@@ -45,6 +51,16 @@ export interface ChatMessage {
   timestamp: string;
   appliedMemories?: string[];
   modelUsed?: string;
+  systemInstruction?: string;
+  generationDetails?: {
+    model: string;
+    temperature: number;
+    topP: number;
+    userPrompt: string;
+    systemInstruction: string;
+    injectedMemories: string[];
+    historyCount: number;
+  };
 }
 
 export interface PersonaConversation {

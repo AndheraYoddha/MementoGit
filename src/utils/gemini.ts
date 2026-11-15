@@ -1,4 +1,4 @@
-import { Persona, MemoryItem } from '../types';
+import { Persona, MemoryItem, ExtractedFact } from '../types';
 import { getCurrentIdToken } from '../lib/firebaseConfig';
 
 export interface SendMessageOptions {
@@ -16,6 +16,7 @@ export interface SendMessageResult {
   text: string;
   isSimulated: boolean;
   modelUsed: string;
+  systemInstruction?: string;
 }
 
 /**
@@ -107,6 +108,7 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
       let accumulatedText = '';
       let isSimulated = false;
       let modelUsed = 'gemini-flash-latest';
+      let systemInstructionReceived: string | undefined = undefined;
       let buffer = '';
 
       while (true) {
@@ -131,6 +133,7 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
               if (data.done) {
                 if (data.isSimulated !== undefined) isSimulated = data.isSimulated;
                 if (data.modelUsed) modelUsed = data.modelUsed;
+                if (data.systemInstruction) systemInstructionReceived = data.systemInstruction;
                 if (data.fullText && !accumulatedText) {
                   accumulatedText = data.fullText;
                 }
@@ -145,7 +148,8 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
       return {
         text: accumulatedText.trim(),
         isSimulated,
-        modelUsed
+        modelUsed,
+        systemInstruction: systemInstructionReceived
       };
     }
 
@@ -154,7 +158,8 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
     return {
       text: data.text || 'No response generated.',
       isSimulated: Boolean(data.isSimulated),
-      modelUsed: data.modelUsed || 'gemini-flash-latest'
+      modelUsed: data.modelUsed || 'gemini-flash-latest',
+      systemInstruction: data.systemInstruction
     };
   } catch (error) {
     console.error('Chat endpoint error:', error);
@@ -221,4 +226,46 @@ export function createLiveApiSession(callbacks: {
     },
     close: () => socket.close()
   };
+}
+
+/**
+ * Calls the background fact extraction endpoint to discover permanent facts/preferences from the conversation.
+ * Scoped strictly to the active profile's memory bank.
+ */
+export async function extractFactsFromChat(options: {
+  userMessage: string;
+  assistantResponse?: string;
+  existingMemories?: string[];
+  apiKey?: string;
+}): Promise<ExtractedFact[]> {
+  try {
+    const idToken = await getCurrentIdToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json'
+    };
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+
+    const response = await fetch('/api/extract-facts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        userMessage: options.userMessage,
+        assistantResponse: options.assistantResponse,
+        existingMemories: options.existingMemories || [],
+        userApiKey: options.apiKey
+      })
+    });
+
+    if (!response.ok) {
+      return [];
+    }
+
+    const data = await response.json();
+    return Array.isArray(data.facts) ? data.facts : [];
+  } catch (err) {
+    console.warn('extractFactsFromChat error:', err);
+    return [];
+  }
 }

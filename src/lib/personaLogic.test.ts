@@ -7,7 +7,8 @@ import {
   buildContextPrompt,
   validateAndParseMemoryJson,
   generateSimulatedResponse,
-  profileToPersona
+  profileToPersona,
+  extractFactsHeuristic
 } from './personaLogic.js';
 import { Profile } from '../types/index.js';
 
@@ -95,4 +96,33 @@ test('profileToPersona converts dynamic profile to valid Persona interface', () 
   assert.equal(persona.emoji, '🔬');
   assert.ok(persona.systemPrompt.includes('Research & AI'));
   assert.ok(persona.suggestedPrompts.length > 0);
+});
+
+test('extractFactsHeuristic extracts tech stack and preferences from user message', () => {
+  const userMsg = 'We use React, Vite, and FastAPI. Also I prefer concise TypeScript code.';
+  const facts = extractFactsHeuristic(userMsg, []);
+
+  assert.ok(facts.length >= 2);
+  const stackFact = facts.find((f) => f.category === 'stack');
+  const prefFact = facts.find((f) => f.category === 'preference');
+
+  assert.ok(stackFact);
+  assert.ok(stackFact!.content.includes('React, Vite, and FastAPI'));
+  assert.ok(prefFact);
+  assert.ok(prefFact!.content.includes('concise TypeScript code'));
+});
+
+test('extractFactsHeuristic avoids duplicating already existing memories', () => {
+  const userMsg = 'We use React and Tailwind.';
+  const existing = ['Tech Stack: React and Tailwind.'];
+  const facts = extractFactsHeuristic(userMsg, existing);
+
+  assert.equal(facts.length, 0);
+});
+
+test('extractFactsHeuristic returns empty on generic conversational chit-chat', () => {
+  const userMsg = 'Can you help me understand how quicksort works in computer science?';
+  const facts = extractFactsHeuristic(userMsg, []);
+
+  assert.equal(facts.length, 0);
 });

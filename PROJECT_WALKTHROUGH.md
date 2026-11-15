@@ -136,7 +136,32 @@ export interface MemoryItem {
 
 ---
 
-## 4. Infrastructure, Deployment & Git Sync
+## 4. Option B: Automatic AI Fact Extraction & Memory Persistence
+
+To eliminate the need for manual fact entry, Memento implements an **asynchronous background fact extraction pipeline**:
+
+1. **Trigger:** After every assistant response finishes streaming in an active profile, `usePersonaManager` triggers a lightweight background request to `POST /api/extract-facts`.
+2. **Analysis:** The backend analyzes the user's latest statement against known profile facts using Gemini (`gemini-3.8-flash` with low temperature `0.1` and strict JSON output), with an instant regex heuristic fallback.
+3. **Filtering & Deduplication:** Transient banter ("hello", "thanks") is discarded. Only new permanent facts, preferences, constraints, or tech stack declarations are extracted.
+4. **Isolated Persistence:** Extracted memories are tagged `auto-learned` and scoped strictly to `activeProfileId`. They are saved immediately into `localStorage` and profile state.
+5. **Future Turns:** On the very next prompt, `buildContextPrompt()` automatically includes the newly learned memories, so Gemini remembers them immediately.
+6. **User Transparency & Notification:** A subtle floating toast notification alerts the user (`"🧠 Auto-Learned Memory (+1)"`) with a direct link to inspect, edit, or delete the fact in the Memory Bank drawer.
+
+---
+
+## 5. Developer Code & Generation Inspector (`DevInspectorModal`)
+
+Every assistant response bubble features a **`View Generation Code`** button next to the memory accordion tray. Clicking it opens the interactive Developer Inspector with 4 dedicated tabs:
+
+1. **🛠️ Generation Call (TypeScript):** The exact server-side code executed in `server.ts` to call Gemini via `@google/genai` SDK (`generateContentStream` with model parameters, temperature, topP, thinkingConfig, and contents history).
+2. **🧠 Injected System Prompt & Isolated Memories:** The exact raw text passed to Gemini's `systemInstruction`, highlighting the active profile boundaries and all active memory facts.
+3. **⚡ Fact Extractor Logic:** The background extraction prompt, JSON schema, and deduplication logic used to learn facts from the user.
+4. **📦 Raw Payload (JSON):** The complete JSON request and response metadata for testing and verification in Google AI Studio or Postman.
+- Every tab includes a **1-click Copy button** for dev testers to review, copy, and modify.
+
+---
+
+## 6. Infrastructure, Deployment & Git Sync
 
 ### A. Git Repository
 - **Remote:** `https://github.com/AndheraYoddha/MementoGit.git`

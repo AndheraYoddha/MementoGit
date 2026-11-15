@@ -12,12 +12,15 @@ import {
   ChevronRight,
   ChevronDown,
   Lightbulb,
-  Cpu
+  Cpu,
+  Code
 } from 'lucide-react';
-import { Persona, ChatMessage, MemoryItem } from '../types';
+import { Persona, ChatMessage, MemoryItem, Profile, ExtractedFact } from '../types';
+import { DevInspectorModal } from './DevInspectorModal';
 
 interface ChatWorkspaceProps {
   activePersona: Persona;
+  activeProfile?: Profile | null;
   messages: ChatMessage[];
   onSendMessage: (content: string) => void;
   onClearChat: () => void;
@@ -30,6 +33,11 @@ interface ChatWorkspaceProps {
   onOpenMemoryDrawer: () => void;
   isContextDrawerOpen: boolean;
   onCloseContextDrawer: () => void;
+  autoLearnedNotice?: {
+    profileName: string;
+    facts: ExtractedFact[];
+  } | null;
+  onClearAutoLearnedNotice?: () => void;
   userQuota?: {
     messageCount: number;
     maxMessages: number;
@@ -40,6 +48,7 @@ interface ChatWorkspaceProps {
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   activePersona,
+  activeProfile,
   messages,
   onSendMessage,
   onClearChat,
@@ -52,10 +61,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onOpenMemoryDrawer,
   isContextDrawerOpen,
   onCloseContextDrawer,
+  autoLearnedNotice,
+  onClearAutoLearnedNotice,
   userQuota
 }) => {
   const [inputText, setInputText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedDevMessage, setSelectedDevMessage] = useState<ChatMessage | null>(null);
   // Track open state for individual message memory accordions by message ID
   const [expandedMemoryMsgIds, setExpandedMemoryMsgIds] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -189,44 +201,57 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     {message.content}
                   </div>
 
-                  {/* Collapsible Memory Accordion at bottom of AI message bubble */}
-                  {!isUser && memoryCount > 0 && (
-                    <div className="mt-3 pt-2.5 border-t border-gray-200/80">
+                  {/* AI Assistant Actions Bar: Memory Accordion + Developer Inspector */}
+                  {!isUser && (
+                    <div className="mt-3 pt-2.5 border-t border-gray-200/80 flex flex-wrap items-center gap-2">
+                      {memoryCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => toggleMemoryAccordion(message.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-gray-600 hover:text-gray-900 bg-white border border-gray-200 shadow-xs transition cursor-pointer"
+                          aria-expanded={isMemoryExpanded}
+                        >
+                          {isMemoryExpanded ? (
+                            <ChevronDown className="w-3 h-3 text-gray-500" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3 text-gray-500" />
+                          )}
+                          <span>
+                            {isMemoryExpanded ? '▾' : '▸'} Used {memoryCount} {memoryCount === 1 ? 'memory' : 'memories'}
+                          </span>
+                        </button>
+                      )}
+
+                      {/* Developer Code Inspector Button */}
                       <button
                         type="button"
-                        onClick={() => toggleMemoryAccordion(message.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-gray-600 hover:text-gray-900 bg-white border border-gray-200 shadow-xs transition cursor-pointer"
-                        aria-expanded={isMemoryExpanded}
+                        onClick={() => setSelectedDevMessage(message)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-indigo-700 hover:text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 border border-indigo-200/80 shadow-xs transition cursor-pointer"
+                        title="View generation code, exact system prompt, and fact extraction logic"
                       >
-                        {isMemoryExpanded ? (
-                          <ChevronDown className="w-3 h-3 text-gray-500" />
-                        ) : (
-                          <ChevronRight className="w-3 h-3 text-gray-500" />
-                        )}
-                        <span>
-                          {isMemoryExpanded ? '▾' : '▸'} Used {memoryCount} {memoryCount === 1 ? 'memory' : 'memories'}
-                        </span>
+                        <Code className="w-3 h-3 text-indigo-600" />
+                        <span>View Generation Code</span>
                       </button>
+                    </div>
+                  )}
 
-                      {/* Expandable Memory Tray */}
-                      {isMemoryExpanded && (
-                        <div className="mt-2 p-2.5 rounded-lg bg-white border border-gray-200 space-y-1.5 animate-in fade-in duration-150">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 flex items-center gap-1">
-                            <Brain className="w-3 h-3 text-gray-600" />
-                            Injected Profile Facts
-                          </div>
-                          <ul className="space-y-1">
-                            {message.appliedMemories!.map((fact, index) => (
-                              <li
-                                key={index}
-                                className="text-xs text-gray-700 bg-gray-50 p-1.5 rounded border border-gray-200/60 font-mono text-[11px]"
-                              >
-                                {fact}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                  {/* Expandable Memory Tray */}
+                  {!isUser && memoryCount > 0 && isMemoryExpanded && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-white border border-gray-200 space-y-1.5 animate-in fade-in duration-150">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-500 flex items-center gap-1">
+                        <Brain className="w-3 h-3 text-gray-600" />
+                        Injected Profile Facts
+                      </div>
+                      <ul className="space-y-1">
+                        {message.appliedMemories!.map((fact, index) => (
+                          <li
+                            key={index}
+                            className="text-xs text-gray-700 bg-gray-50 p-1.5 rounded border border-gray-200/60 font-mono text-[11px]"
+                          >
+                            {fact}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   )}
                 </div>
@@ -471,6 +496,76 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Auto-Learned Memory Floating Notification Toast */}
+      {autoLearnedNotice && autoLearnedNotice.facts.length > 0 && (
+        <div className="fixed top-16 right-4 sm:right-8 z-50 max-w-sm w-full rounded-2xl bg-white border border-emerald-300 shadow-2xl p-3.5 animate-in slide-in-from-top-4 flex items-start gap-3">
+          <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5">
+            <Sparkles className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <h4 className="text-xs font-semibold text-gray-900 flex items-center gap-1.5">
+                <span>Auto-Learned Memory</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono">
+                  +{autoLearnedNotice.facts.length}
+                </span>
+              </h4>
+              {onClearAutoLearnedNotice && (
+                <button
+                  type="button"
+                  onClick={onClearAutoLearnedNotice}
+                  className="p-1 rounded text-gray-400 hover:text-gray-700 transition cursor-pointer"
+                  aria-label="Dismiss Notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-gray-600 mt-0.5">
+              Saved into <strong>{autoLearnedNotice.profileName}</strong>:
+            </p>
+            <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
+              {autoLearnedNotice.facts.map((f, i) => (
+                <div
+                  key={i}
+                  className="text-[11px] font-mono bg-emerald-50 text-emerald-900 px-2 py-1 rounded border border-emerald-200/60 truncate"
+                  title={f.content}
+                >
+                  [{f.category.toUpperCase()}] {f.content}
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={onOpenMemoryDrawer}
+                className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
+              >
+                View in Memory Bank &rarr;
+              </button>
+              {onClearAutoLearnedNotice && (
+                <button
+                  type="button"
+                  onClick={onClearAutoLearnedNotice}
+                  className="text-[10px] text-gray-400 hover:text-gray-600"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Developer Code & Generation Inspector Modal */}
+      {selectedDevMessage && (
+        <DevInspectorModal
+          message={selectedDevMessage}
+          activeProfile={activeProfile || null}
+          onClose={() => setSelectedDevMessage(null)}
+        />
       )}
     </div>
   );

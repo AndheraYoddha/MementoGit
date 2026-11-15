@@ -59,7 +59,9 @@ export default function App() {
     isBYOKModalOpen,
     setIsBYOKModalOpen,
     hasServerKey,
-    userQuota
+    userQuota,
+    autoLearnedNotice,
+    clearAutoLearnedNotice
   } = usePersonaManager();
 
   const isOnline = useOnlineStatus();
@@ -150,6 +152,7 @@ export default function App() {
         <div className="flex-1 flex overflow-hidden">
           <ChatWorkspace
             activePersona={activePersona}
+            activeProfile={activeProfile}
             messages={messages}
             onSendMessage={sendMessage}
             onClearChat={clearCurrentChat}
@@ -162,6 +165,8 @@ export default function App() {
             onOpenMemoryDrawer={() => setIsMemoryDrawerOpen(true)}
             isContextDrawerOpen={isContextDrawerOpen}
             onCloseContextDrawer={() => setIsContextDrawerOpen(false)}
+            autoLearnedNotice={autoLearnedNotice}
+            onClearAutoLearnedNotice={clearAutoLearnedNotice}
             userQuota={userQuota}
           />
         </div>

@@ -5,14 +5,16 @@ import {
   MemoryItem,
   ChatMessage,
   AppSettings,
-  POC_MAX_PROFILES
+  POC_MAX_PROFILES,
+  ExtractedFact
 } from '../types';
 import {
   profileToPersona,
   getMemoriesForPersona,
-  validateAndParseMemoryJson
+  validateAndParseMemoryJson,
+  buildContextPrompt
 } from '../lib/personaLogic';
-import { sendChatMessage } from '../utils/gemini';
+import { sendChatMessage, extractFactsFromChat } from '../utils/gemini';
 import { fetchUserQuota } from '../lib/firebaseConfig';
 
 const STORAGE_KEYS = {
@@ -135,6 +137,14 @@ export function usePersonaManager() {
   const [isContextDrawerOpen, setIsContextDrawerOpen] = useState(false);
   const [isBYOKModalOpen, setIsBYOKModalOpen] = useState(false);
   const [hasServerKey, setHasServerKey] = useState(true);
+  const [autoLearnedNotice, setAutoLearnedNotice] = useState<{
+    profileName: string;
+    facts: ExtractedFact[];
+  } | null>(null);
+
+  const clearAutoLearnedNotice = useCallback(() => {
+    setAutoLearnedNotice(null);
+  }, []);
 
   // Firestore-backed user demo message quota
   const [userQuota, setUserQuota] = useState<{
@@ -485,6 +495,14 @@ export function usePersonaManager() {
         }
       });
 
+      const localSystemPrompt = buildContextPrompt(
+        activePersona,
+        injectedMemories,
+        settings.linkGlobalMemory
+      );
+
+      const effectiveSystemInstruction = result.systemInstruction || localSystemPrompt;
+
       const assistantMsg: ChatMessage = {
         id: `ast_${Date.now()}`,
         personaId: activeProfileId,
@@ -492,12 +510,58 @@ export function usePersonaManager() {
         content: result.text,
         timestamp: new Date().toISOString(),
         appliedMemories: appliedMemoryTitles,
-        modelUsed: result.modelUsed
+        modelUsed: result.modelUsed,
+        systemInstruction: effectiveSystemInstruction,
+        generationDetails: {
+          model: result.modelUsed,
+          temperature: 0.7,
+          topP: 0.95,
+          userPrompt: trimmed,
+          systemInstruction: effectiveSystemInstruction,
+          injectedMemories: appliedMemoryTitles,
+          historyCount: updatedWithUser.length
+        }
       };
 
       const finalMessages = [...updatedWithUser, assistantMsg];
       saveConversation(activeProfileId, finalMessages);
       refreshUserQuota();
+
+      // Option B: Background Automatic AI Fact Extraction
+      const currentProfileId = activeProfileId;
+      const currentProfileName = activeProfile?.name || 'Current Profile';
+      (async () => {
+        try {
+          const extracted = await extractFactsFromChat({
+            userMessage: trimmed,
+            assistantResponse: result.text,
+            existingMemories: memories
+              .filter((m) => m.personaId === currentProfileId || m.personaId === 'global')
+              .map((m) => m.content),
+            apiKey: settings.geminiApiKey
+          });
+
+          if (extracted && extracted.length > 0) {
+            const newMemories: MemoryItem[] = extracted.map((fact) => ({
+              id: `mem_auto_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              personaId: currentProfileId,
+              category: fact.category || 'fact',
+              content: fact.content,
+              isPinned: false,
+              tags: [...(fact.tags || []), 'auto-learned'],
+              createdAt: new Date().toISOString()
+            }));
+
+            setMemories((prev) => [...newMemories, ...prev]);
+            setAutoLearnedNotice({
+              profileName: currentProfileName,
+              facts: extracted
+            });
+          }
+        } catch (extErr) {
+          console.warn('Background fact extraction failed:', extErr);
+        }
+      })();
     } catch (err) {
       console.error('Send message failed:', err);
       const errMsg: ChatMessage = {
@@ -565,6 +629,8 @@ export function usePersonaManager() {
     hasServerKey,
     maxProfiles: POC_MAX_PROFILES,
     userQuota,
-    refreshUserQuota
+    refreshUserQuota,
+    autoLearnedNotice,
+    clearAutoLearnedNotice
   };
 }

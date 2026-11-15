@@ -1,4 +1,4 @@
-import { Persona, MemoryItem, AppSettings, Profile } from '../types';
+import { Persona, MemoryItem, AppSettings, Profile, ExtractedFact } from '../types';
 
 export function profileToPersona(profile: Profile): Persona {
   return {
@@ -336,4 +336,59 @@ In 2050, memory degradation didn’t feel like forgetting. It felt like walking 
 
 She looked down at her gloved fingers, stained with conductive lubricant. Neo-Kowloon station spun silently beneath them, a wheel of dim amber light turning in the void.`;
   }
+}
+
+/**
+ * Fast rule-based heuristic context extractor used as immediate safety-net/fallback.
+ */
+export function extractFactsHeuristic(
+  userMessage: string,
+  existingMemories: string[] = []
+): ExtractedFact[] {
+  const normalize = (s: string) => s.toLowerCase().replace(/[.;,]+$/, '').trim();
+  const existingNormalized = existingMemories.map(normalize);
+  const existingSet = new Set(existingNormalized);
+  const extracted: ExtractedFact[] = [];
+  const text = userMessage.trim();
+
+  const addFact = (content: string, category: ExtractedFact['category'], tags: string[]) => {
+    const clean = content.trim().replace(/^[:,\s-]+/, '').replace(/[.;]+$/, '').trim();
+    if (clean.length < 5) return;
+    const cleanNorm = normalize(clean);
+    if (existingSet.has(cleanNorm) || existingNormalized.some((ex) => ex.includes(cleanNorm) || cleanNorm.includes(ex))) return;
+    if (extracted.some((e) => normalize(e.content) === cleanNorm)) return;
+    extracted.push({ content: clean, category, tags });
+  };
+
+  // 1. Tech stack detection
+  const stackMatch = text.match(/(?:my tech stack is|our stack is|we use|i use|stack:|tech stack:?)\s+([^.\n]+)/i);
+  if (stackMatch && stackMatch[1]) {
+    addFact(`Tech Stack: ${stackMatch[1].trim()}`, 'stack', ['stack', 'tech']);
+  }
+
+  // 2. Preferences detection
+  const prefMatch = text.match(/(?:i prefer|i like|my preference is|always prefer)\s+([^.\n]+)/i);
+  if (prefMatch && prefMatch[1]) {
+    addFact(`Prefers: ${prefMatch[1].trim()}`, 'preference', ['preference']);
+  }
+
+  // 3. Constraints detection
+  const constraintMatch = text.match(/(?:never suggest|never use|don't suggest|don't use|do not use|cannot eat|allergic to)\s+([^.\n]+)/i);
+  if (constraintMatch && constraintMatch[1]) {
+    addFact(`Constraint: Avoid ${constraintMatch[1].trim()}`, 'constraint', ['constraint', 'rules']);
+  }
+
+  // 4. Project detection
+  const projectMatch = text.match(/(?:i am working on|we are building|my project is|current project is)\s+([^.\n]+)/i);
+  if (projectMatch && projectMatch[1]) {
+    addFact(`Project: ${projectMatch[1].trim()}`, 'project', ['project']);
+  }
+
+  // 5. Instruction / "Remember that..." detection
+  const rememberMatch = text.match(/(?:remember that|note that|keep in mind that|remember:?)\s+([^.\n]+)/i);
+  if (rememberMatch && rememberMatch[1]) {
+    addFact(rememberMatch[1].trim(), 'fact', ['fact', 'remember']);
+  }
+
+  return extracted;
 }

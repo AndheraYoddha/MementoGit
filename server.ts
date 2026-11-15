@@ -9,8 +9,8 @@ import { GoogleGenAI, Modality, LiveServerMessage, ThinkingLevel } from '@google
 import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
-import { buildContextPrompt, generateSimulatedResponse } from './src/lib/personaLogic';
-import { Persona, MemoryItem } from './src/types';
+import { buildContextPrompt, generateSimulatedResponse, extractFactsHeuristic } from './src/lib/personaLogic';
+import { Persona, MemoryItem, ExtractedFact } from './src/types';
 
 dotenv.config();
 
@@ -212,7 +212,7 @@ app.post('/api/chat', async (req, res) => {
       }
 
       await recordMessageSuccess();
-      res.write(`data: ${JSON.stringify({ done: true, isSimulated: true, modelUsed: 'gemini-flash (Simulated)' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, isSimulated: true, modelUsed: 'gemini-flash (Simulated)', systemInstruction })}\n\n`);
       res.end();
       return;
     }
@@ -221,7 +221,8 @@ app.post('/api/chat', async (req, res) => {
     res.json({
       text: simulatedText,
       isSimulated: true,
-      modelUsed: 'gemini-flash (Simulated)'
+      modelUsed: 'gemini-flash (Simulated)',
+      systemInstruction
     });
     return;
   }
@@ -253,7 +254,7 @@ app.post('/api/chat', async (req, res) => {
       parts: [{ text: userMessage }]
     });
 
-    const candidateModels = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.0-flash'];
+    const candidateModels = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
     let lastError: Error | null = null;
     let streamSuccess = false;
 
@@ -287,7 +288,7 @@ app.post('/api/chat', async (req, res) => {
           }
 
           await recordMessageSuccess();
-          res.write(`data: ${JSON.stringify({ done: true, fullText, isSimulated: false, modelUsed: modelName })}\n\n`);
+          res.write(`data: ${JSON.stringify({ done: true, fullText, isSimulated: false, modelUsed: modelName, systemInstruction })}\n\n`);
           res.end();
           streamSuccess = true;
           return;
@@ -323,7 +324,8 @@ app.post('/api/chat', async (req, res) => {
         res.json({
           text: response.text || 'No response returned from model.',
           isSimulated: false,
-          modelUsed: modelName
+          modelUsed: modelName,
+          systemInstruction
         });
         return;
       } catch (mErr) {
@@ -348,8 +350,129 @@ app.post('/api/chat', async (req, res) => {
       text: fallbackText,
       isSimulated: true,
       error: (error as Error).message,
-      modelUsed: 'gemini-flash (Fallback)'
+      modelUsed: 'gemini-flash (Fallback)',
+      systemInstruction
     });
+  }
+});
+
+// Background endpoint for Automatic AI Fact Extraction (Does NOT consume demo message quota)
+app.post('/api/extract-facts', async (req, res) => {
+  const {
+    userMessage,
+    assistantResponse,
+    existingMemories = [],
+    userApiKey
+  }: {
+    userMessage: string;
+    assistantResponse?: string;
+    existingMemories?: string[];
+    userApiKey?: string;
+  } = req.body;
+
+  if (!userMessage || typeof userMessage !== 'string' || !userMessage.trim()) {
+    res.json({ facts: [] });
+    return;
+  }
+
+  const effectiveKey = (userApiKey && userApiKey.trim().length > 0) ? userApiKey.trim() : apiKey.trim();
+
+  // If no Gemini API key is configured, fallback to rule-based regex extraction
+  if (!effectiveKey) {
+    const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
+    res.json({ facts: fallbackFacts, source: 'heuristic' });
+    return;
+  }
+
+  try {
+    const client = effectiveKey === apiKey.trim() && ai
+      ? ai
+      : new GoogleGenAI({
+          apiKey: effectiveKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build'
+            }
+          }
+        });
+
+    const extractionPrompt = `You are an expert context & memory extraction engine for Memento AI.
+Your goal is to identify if the user shared any permanent, long-term personal facts, tech stacks, workflow preferences, project details, or negative constraints that should be remembered in future chats.
+
+USER MESSAGE:
+"${userMessage}"
+
+${assistantResponse ? `ASSISTANT CONTEXT:\n"${assistantResponse.slice(0, 300)}"\n` : ''}
+EXISTING KNOWN MEMORIES (DO NOT RE-EXTRACT OR DUPLICATE):
+${existingMemories.length > 0 ? existingMemories.map((m: string, i: number) => `${i + 1}. ${m}`).join('\n') : '(None)'}
+
+EXTRACTION RULES:
+1. ONLY extract information about the USER (their preferences, tools, background, constraints, current projects).
+2. DO NOT extract transient conversational questions, greetings, generic statements (e.g. "What is an API?", "Hello", "Thanks", "I have a question").
+3. DO NOT duplicate any existing known memory.
+4. If no new long-term facts/preferences are present in the user's message, return {"facts": []}.
+5. Allowed categories:
+   - 'stack': languages, frameworks, databases, tools, hardware
+   - 'preference': code style, formatting, response length, tone
+   - 'constraint': negative rules ("never do X", "no seafood", "budget limit")
+   - 'project': project name, roadmap, upcoming milestones, deadlines
+   - 'fact': personal bio, location, company, role
+   - 'instruction': persistent procedural instructions
+6. Format output strictly as JSON with this schema:
+{
+  "facts": [
+    {
+      "content": "Short declarative statement of fact (e.g. 'Prefers TypeScript over plain JavaScript')",
+      "category": "stack" | "project" | "preference" | "constraint" | "fact" | "instruction",
+      "tags": ["relevant", "keywords"]
+    }
+  ]
+}`;
+
+    const candidateModels = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+    let extractedJson: { facts: ExtractedFact[] } | null = null;
+
+    for (const modelName of candidateModels) {
+      try {
+        const response = await client.models.generateContent({
+          model: modelName,
+          contents: [{ role: 'user', parts: [{ text: extractionPrompt }] }],
+          config: {
+            responseMimeType: 'application/json',
+            temperature: 0.1,
+          }
+        });
+
+        const rawText = response.text || '';
+        const parsed = JSON.parse(rawText);
+        if (parsed && Array.isArray(parsed.facts)) {
+          extractedJson = parsed;
+          break;
+        }
+      } catch (err) {
+        console.warn(`Extraction with ${modelName} failed:`, (err as Error).message);
+      }
+    }
+
+    if (extractedJson && Array.isArray(extractedJson.facts)) {
+      const existingLower = new Set(existingMemories.map((m: string) => m.toLowerCase().trim()));
+      const validFacts = extractedJson.facts.filter((f: ExtractedFact) => {
+        if (!f || !f.content || typeof f.content !== 'string') return false;
+        const trimmed = f.content.trim();
+        if (trimmed.length < 4) return false;
+        return !existingLower.has(trimmed.toLowerCase());
+      });
+
+      res.json({ facts: validFacts, source: 'ai' });
+      return;
+    }
+
+    const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
+    res.json({ facts: fallbackFacts, source: 'heuristic-fallback' });
+  } catch (error) {
+    console.error('Fact extraction error:', error);
+    const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
+    res.json({ facts: fallbackFacts, source: 'heuristic-fallback' });
   }
 });
 
