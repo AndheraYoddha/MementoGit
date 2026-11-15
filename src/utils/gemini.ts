@@ -1,3 +1,27 @@
+/**
+ * =================================================================================================
+ * ARCHITECTURE MODULE: Client-Side LLM Gateway & Streaming Client (gemini.ts)
+ * =================================================================================================
+ *
+ * PURPOSE & RESPONSIBILITY:
+ * This module orchestrates client-to-server communication for generative AI interactions:
+ * 1. Token Exchange: Obtains the authenticated Firebase ID Token via `getCurrentIdToken()`
+ *    and attaches it as an `Authorization: Bearer <idToken>` HTTP header to every protected call.
+ * 2. Real-Time Server-Sent Events (SSE) Streaming: Consumes chunked SSE stream responses (`data: {...}`)
+ *    via `ReadableStreamDefaultReader` and UTF-8 decoding, pushing incremental text tokens into
+ *    React state via `onStreamChunk`.
+ * 3. Quota & Rate Limit Handling: Catches HTTP 429 quota exceptions and displays user-friendly
+ *    explanations (advising the user of the 50-message POC quota or BYOK unlock).
+ * 4. Context Metadata Extraction: Captures the server's synthesized system instructions, active model
+ *    designation, and simulation flags to power the developer Response & Code Inspector modal.
+ * 5. Automatic Background Fact Extraction: Dispatches fire-and-forget requests to `/api/extract-facts`
+ *    so personal facts and constraints are synthesized into permanent profile memories.
+ *
+ * ZERO RUNTIME MODIFICATION GUARD:
+ * All interfaces, payload schemas, SSE parsing formats, and error handling paths remain intact.
+ * =================================================================================================
+ */
+
 import { Persona, MemoryItem, ExtractedFact } from '../types';
 import { getCurrentIdToken } from '../lib/firebaseConfig';
 
@@ -60,7 +84,21 @@ export async function checkServerKeyStatus(): Promise<boolean> {
 
 /**
  * Sends a message to the server-side Gemini endpoint with real-time SSE streaming.
- * Routes all Gemini API calls through the server so the app works for everyone who opens it!
+ * 
+ * PROTOCOL & SECURITY FLOW:
+ * 1. Token Attachment: Fetches Firebase ID token via `getCurrentIdToken()` and injects
+ *    `Authorization: Bearer <token>`.
+ * 2. Payload Transport: Dispatches active persona profile, conversation history, and isolated memories.
+ * 3. SSE Stream Processing:
+ *    - Reads raw bytes chunk-by-chunk via `response.body.getReader()`.
+ *    - Splits chunks on SSE double-newline boundaries (`\n\n`).
+ *    - Parses lines prefixed with `data: ` into JSON objects.
+ *    - Fires `onStreamChunk(chunkText)` callback to update React state smoothly in real time.
+ * 4. Completion & Inspector Payloads:
+ *    - When `data.done` arrives, captures `systemInstruction` and `modelUsed` to fuel
+ *      the Developer Code Inspector modal.
+ * 5. Error & 429 Quota Propagation:
+ *    - Surfaces HTTP 429 quota exhaustion or backend error details cleanly to the chat transcript.
  */
 export async function sendChatMessage(options: SendMessageOptions): Promise<SendMessageResult> {
   const {
@@ -229,8 +267,14 @@ export function createLiveApiSession(callbacks: {
 }
 
 /**
- * Calls the background fact extraction endpoint to discover permanent facts/preferences from the conversation.
- * Scoped strictly to the active profile's memory bank.
+ * Calls the background fact extraction endpoint (`/api/extract-facts`) to discover permanent facts,
+ * technical stack constraints, and preferences revealed in the user's conversation.
+ * 
+ * SCOPING & QUOTA CHARACTERISTICS:
+ * - Scoped strictly to the active profile's memory bank: facts are associated only with the current `profileId`.
+ * - Zero Quota Impact: This endpoint performs asynchronous inference using lightweight flash models and
+ *   does NOT increment the user's 50-message demo quota counter.
+ * - Fails Safely: Returns an empty array `[]` on network glitches or rate limits without interrupting the chat UI.
  */
 export async function extractFactsFromChat(options: {
   userMessage: string;

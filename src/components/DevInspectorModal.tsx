@@ -1,3 +1,21 @@
+/**
+ * =================================================================================================
+ * ARCHITECTURE MODULE: Developer Code & Generation Inspector Modal (DevInspectorModal.tsx)
+ * =================================================================================================
+ *
+ * PURPOSE & RESPONSIBILITY:
+ * Provides absolute visibility and auditability into how Memento generates responses:
+ * 1. Code Tab: Displays the exact executable Node.js + @google/genai SDK snippet used by `server.ts`.
+ * 2. Prompt Tab: Exposes the full synthesized system instruction, memory boundaries, and user prompt.
+ * 3. Fact Extractor Tab: Reveals the two-tier background fact extraction architecture
+ *    (lightweight Flash LLM extraction + client heuristic fallback).
+ * 4. Raw JSON Tab: Complete structured message payload with 1-click clipboard copy.
+ *
+ * ZERO RUNTIME MODIFICATION GUARD:
+ * Layout, Tailwind CSS classes, event handlers, and data structures are strictly preserved.
+ * =================================================================================================
+ */
+
 import React, { useState } from 'react';
 import {
   X,

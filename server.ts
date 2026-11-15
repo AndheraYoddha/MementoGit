@@ -1,3 +1,40 @@
+/**
+ * ============================================================================
+ * Memento AI — Express Backend, Security Gateway & Gemini Streaming Engine
+ * ============================================================================
+ * 
+ * Architecture Overview:
+ * This server acts as the central security and orchestration gateway for Memento AI:
+ * 
+ * 1. Express + Vite Middleware:
+ *    - In development mode, Vite runs in middleware mode inside Express, enabling
+ *      instant Hot Module Replacement (HMR) and Single Page App (SPA) serving on port 3000.
+ *    - In production, it serves static pre-compiled assets from `dist/`.
+ * 
+ * 2. HTTP Security & CORS Hardening:
+ *    - Emits defensive security headers (X-Content-Type-Options, X-Frame-Options, 
+ *      Referrer-Policy, Cross-Origin-Opener-Policy) on every response.
+ *    - Restricts CORS methods and headers while allowing Firebase Auth popups.
+ * 
+ * 3. Rate-Limiting & Quota Bouncer (Cloud Firestore):
+ *    - Validates Firebase ID tokens via `firebase-admin` Auth (`verifyIdToken`).
+ *    - Tracks and enforces a hard 50-message demo cap per user (`users/{uid}.messageCount`).
+ *    - Atomically increments message counts in Firestore using `FieldValue.increment(1)`.
+ *    - Rejects unauthenticated calls to protected routes with HTTP 401 Unauthorized.
+ * 
+ * 4. Gemini 2.5/3.1 Token Streaming (Server-Sent Events / SSE):
+ *    - Assembles isolated profile memory context into `systemInstruction`.
+ *    - Streams response chunks in real-time (`data: {"chunk": "..."}\n\n`).
+ *    - Supports BYOK (Bring-Your-Own-Key) in-memory passthrough without storing or logging keys.
+ *    - Implements an automated candidate model fallback with a 7-second race timeout.
+ * 
+ * 5. Background Automatic AI Fact Extraction (/api/extract-facts):
+ *    - Asynchronously extracts permanent user facts, preferences, and constraints from chat.
+ *    - Bounded and rate-limited; does NOT double-count against the user's 50-message demo quota.
+ *    - Features an instant heuristic regex fallback if API limits occur.
+ * ============================================================================
+ */
+
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -23,12 +60,19 @@ const server = http.createServer(app);
 // Enforce reasonable JSON body limit (defends against large payload exhaustion)
 app.use(express.json({ limit: '2mb' }));
 
-// Defensive HTTP Security Headers & Controlled CORS Middleware
+// ----------------------------------------------------------------------------
+// 1. Defensive HTTP Security Headers & Controlled CORS Middleware
+// ----------------------------------------------------------------------------
 app.use((req, res, next) => {
+  // Prevent browser MIME-sniffing away from the declared content-type
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  // Prevent clickjacking by forbidding embedding in foreign iframes
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  // Limit referrer leakage to cross-origin destinations
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  // Enable legacy cross-site scripting filter in older browsers
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  // Required so Firebase Google Sign-In popups can safely communicate postMessage back to app
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 
   const origin = req.headers.origin;
@@ -45,13 +89,17 @@ app.use((req, res, next) => {
   next();
 });
 
-// In-Memory Sliding Window Rate Limiter
+// ----------------------------------------------------------------------------
+// 2. In-Memory Sliding Window Rate Limiter
+// Prevents endpoint flooding and resource exhaustion on chat and fact extraction.
+// ----------------------------------------------------------------------------
 interface RateLimitRecord {
   count: number;
   resetAt: number;
 }
 const rateLimitStore = new Map<string, RateLimitRecord>();
 
+// Garbage-collect expired rate-limit records every 5 minutes to prevent memory leaks
 setInterval(() => {
   const now = Date.now();
   for (const [key, record] of rateLimitStore.entries()) {
@@ -61,6 +109,10 @@ setInterval(() => {
   }
 }, 300000).unref();
 
+/**
+ * Creates an in-memory sliding-window rate-limiting middleware.
+ * Identifies clients using their IP address and the suffix of their Authorization header.
+ */
 function createRateLimiter(options: { windowMs: number; max: number; message: string }) {
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
@@ -87,6 +139,7 @@ function createRateLimiter(options: { windowMs: number; max: number; message: st
   };
 }
 
+// Dedicated rate limiters by endpoint sensitivity
 const chatRateLimiter = createRateLimiter({
   windowMs: 60000,
   max: 30,
@@ -99,7 +152,9 @@ const extractionRateLimiter = createRateLimiter({
   message: 'Rate limit exceeded: too many memory extraction requests.'
 });
 
-// Helper to mask any sensitive API keys or credentials in error messages
+/**
+ * Sanitizes log text to prevent API keys or credential tokens from leaking into logs.
+ */
 function sanitizeLogText(msg: string): string {
   return msg
     .replace(/AIza[0-9A-Za-z-_]{35}/g, 'AIza...[REDACTED]')
@@ -132,7 +187,18 @@ try {
   console.warn('Firebase Admin initialization warning:', (err as Error).message);
 }
 
-// Helper to verify Firebase ID Token from Authorization header
+// ----------------------------------------------------------------------------
+// 3. Firebase Admin Authentication & ID Token Verification
+// ----------------------------------------------------------------------------
+
+/**
+ * Validates the caller's Firebase ID token extracted from the Authorization header.
+ * 
+ * Flow:
+ * 1. Checks for `Authorization: Bearer <idToken>`.
+ * 2. Asynchronously verifies token signature and expiration with Firebase Admin SDK.
+ * 3. Returns the decoded user identity (`uid`, `email`) or `null` if invalid/missing.
+ */
 async function verifyAuthToken(req: express.Request): Promise<{ uid: string; email?: string } | null> {
   if (!adminAuth) return null;
   const authHeader = req.headers.authorization;
@@ -150,7 +216,7 @@ async function verifyAuthToken(req: express.Request): Promise<{ uid: string; ema
   }
 }
 
-// Initialize server-side Gemini client
+// Initialize server-side Gemini client using standard SDK credentials
 let ai: GoogleGenAI | null = null;
 if (apiKey && apiKey.trim().length > 0) {
   ai = new GoogleGenAI({
@@ -163,7 +229,9 @@ if (apiKey && apiKey.trim().length > 0) {
   });
 }
 
-// Check server status & API key presence
+// ----------------------------------------------------------------------------
+// 4. Server Health & Model Status Endpoint
+// ----------------------------------------------------------------------------
 app.get('/api/status', (_req, res) => {
   res.json({
     status: 'online',
@@ -174,10 +242,14 @@ app.get('/api/status', (_req, res) => {
   });
 });
 
-// User quota check endpoint
+// ----------------------------------------------------------------------------
+// 5. User Quota Inspection Endpoint (/api/user-quota)
+// Reads the authenticated user's persistent usage record from Firestore `users/{uid}`.
+// ----------------------------------------------------------------------------
 app.get('/api/user-quota', async (req, res) => {
   const authUser = await verifyAuthToken(req);
 
+  // If unauthenticated or Firestore is disabled, report zero-count fallback
   if (!authUser || !adminDb) {
     res.json({
       authenticated: Boolean(authUser),
@@ -210,7 +282,16 @@ app.get('/api/user-quota', async (req, res) => {
   }
 });
 
-// Server-side chat generation endpoint with SSE streaming & Firestore quota enforcement
+// ----------------------------------------------------------------------------
+// 6. Real-Time Chat Generation Endpoint with SSE Streaming (/api/chat)
+// 
+// Security & Quota Model:
+// 1. Rate-Limited: Maximum 30 requests/minute to prevent Denial of Service.
+// 2. Auth Required for Demo Credits: Unauthenticated calls are rejected (HTTP 401).
+// 3. Quota Bouncer: Checks Firestore `users/{uid}.messageCount`. If >= 50, blocks with HTTP 429.
+// 4. Atomic Increment: On complete stream delivery, calls `FieldValue.increment(1)`.
+// 5. BYOK Support: If `userApiKey` is provided, skips demo quota deduction and uses key in-memory.
+// ----------------------------------------------------------------------------
 app.post('/api/chat', chatRateLimiter, async (req, res) => {
   const {
     persona,
@@ -466,7 +547,18 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
   }
 });
 
-// Background endpoint for Automatic AI Fact Extraction (Does NOT consume demo message quota)
+// ----------------------------------------------------------------------------
+// 7. Background Automatic AI Fact Extraction Endpoint (/api/extract-facts)
+// 
+// Architectural Highlights:
+// - Asynchronous Background Task: Triggered by the client after an assistant message completes.
+// - Zero Quota Cost: Does NOT invoke `recordMessageSuccess()`. The user's 50-message demo
+//   quota remains untouched while learning new facts.
+// - Security Guard: Requires Firebase Authentication or client BYOK key to prevent anonymous model abuse.
+// - Strict Categorization: Normalizes facts into 'stack', 'project', 'preference', 'constraint', 'fact', or 'instruction'.
+// - Resilient Fail-Safe: If the Gemini API experiences rate limits, it falls back immediately
+//   to `extractFactsHeuristic()` using client-side regular expression patterns.
+// ----------------------------------------------------------------------------
 app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
   const {
     userMessage,
@@ -701,7 +793,14 @@ wss.on('connection', async (clientWs: WebSocket) => {
   }
 });
 
-// Mount Vite middleware in development, or serve production build in production
+// ----------------------------------------------------------------------------
+// 8. Server Boot & Vite Middleware Pipeline
+// 
+// Dual Execution Modes:
+// - Development: Runs Vite in middleware mode. Client files are transformed on-the-fly
+//   with instant HMR over WebSockets, bypassing the need for a separate frontend process.
+// - Production: Serves pre-built static assets from `dist/` with a catch-all route for SPA routing.
+// ----------------------------------------------------------------------------
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
   const port = process.env.PORT || 3000;

@@ -1,3 +1,21 @@
+/**
+ * =================================================================================================
+ * ARCHITECTURE MODULE: Multi-Profile Workspace Dashboard (ProfileDashboard.tsx)
+ * =================================================================================================
+ *
+ * PURPOSE & RESPONSIBILITY:
+ * The workspace management hub where users organize distinct AI personalities/contexts:
+ * 1. Profile Discovery & Switching: Renders profile cards with memory counters and emoji badges.
+ * 2. Workspace Creation: Enables users to spin up a 2nd isolated profile (enforcing `POC_MAX_PROFILES = 2`).
+ * 3. Inline Renaming: Click-to-edit pencil tool (✎) allowing users to personalize profile names.
+ * 4. Safe Deletion Flow: Double-confirmation prompt to delete profiles and their attached memories.
+ * 5. Visual Limit Enforcement: Displays locked upgrade card when max POC profile quota is met.
+ *
+ * ZERO RUNTIME MODIFICATION GUARD:
+ * Layout, Tailwind CSS classes, event handlers, and data flow are strictly preserved.
+ * =================================================================================================
+ */
+
 import React, { useState } from 'react';
 import {
   Plus,

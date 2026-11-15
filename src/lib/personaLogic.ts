@@ -1,5 +1,31 @@
+/**
+ * =================================================================================================
+ * ARCHITECTURE MODULE: Memory Isolation Engine & Prompt Synthesis (personaLogic.ts)
+ * =================================================================================================
+ *
+ * PURPOSE & RESPONSIBILITY:
+ * This module is the cognitive core of Memento. It manages:
+ * 1. Persona-to-Profile translation and workspace metadata synthesis.
+ * 2. Strict Memory Isolation: ensuring queries in Profile A only inject memories belonging
+ *    to Profile A, preventing cross-profile leakage (e.g., Work memories never touch Personal).
+ * 3. Dynamic Context Prompt Compilation: synthesizing system instructions and active memory facts
+ *    into a single unified context envelope for the LLM.
+ * 4. Input Sanitization & Prototype Pollution Defense: securing JSON imports against XSS,
+ *    prototype pollution attacks, oversized payloads, and unbounded item counts.
+ * 5. Rule-Based Heuristic Fact Extractor: instantaneous fallback pattern matching to discover
+ *    stacks, preferences, constraints, and facts without waiting for server responses.
+ *
+ * ZERO RUNTIME MODIFICATION GUARD:
+ * All interfaces, return signatures, logic flows, and regex patterns are strictly preserved.
+ * =================================================================================================
+ */
+
 import { Persona, MemoryItem, AppSettings, Profile, ExtractedFact } from '../types';
 
+/**
+ * Converts a Firestore/local Profile document into an active Persona session configuration.
+ * Sets profile-specific system prompts and recommended starter prompts.
+ */
 export function profileToPersona(profile: Profile): Persona {
   return {
     id: profile.id,
@@ -189,8 +215,14 @@ export const INITIAL_SETTINGS: AppSettings = {
 };
 
 /**
- * Filter memories strictly isolated to the active persona,
- * plus optional global memories when linkGlobal is enabled.
+ * Filters memories strictly isolated to the active persona / profile ID.
+ * 
+ * CORE MEMORY ISOLATION GUARANTEE:
+ * - Only items where `m.personaId === activePersonaId` are returned.
+ * - When `linkGlobal` is explicitly true, records tagged with `m.personaId === 'global'`
+ *   (e.g., universal communication style) are also included.
+ * - Under no circumstances can a memory with personaId 'personal' be returned when
+ *   activePersonaId is 'work', preventing cross-profile leakage.
  */
 export function getMemoriesForPersona(
   allMemories: MemoryItem[],
@@ -205,7 +237,15 @@ export function getMemoriesForPersona(
 }
 
 /**
- * Build context prompt injected into Gemini API or simulated engine.
+ * Builds the comprehensive Context & System Prompt injected into the Gemini API or simulated engine.
+ * 
+ * ARCHITECTURAL DESIGN:
+ * 1. Persona Base System Prompt: Instills the persona role (e.g. Senior Software Engineer vs Life Coach).
+ * 2. Strict Profile Partitioning: Explicitly formats memories under `=== ISOLATED CONTEXT MEMORIES ===`.
+ * 3. Categorization Tags: Each memory is prepended with its bracketed category (e.g. `[STACK]`, `[PREFERENCE]`,
+ *    `[CONSTRAINT]`, `[PROJECT]`, `[FACT]`, `[INSTRUCTION]`) so the LLM grasps the semantic weight of each item.
+ * 4. Boundary Protection Directive: Instructs the model to *incorporate* the constraints and facts seamlessly
+ *    into its reasoning without repeating or dumping the raw memory bullet points back to the user.
  */
 export function buildContextPrompt(
   persona: Persona,
@@ -240,7 +280,8 @@ export function buildContextPrompt(
 }
 
 /**
- * Sanitizes input strings by stripping HTML tags, scripts, and javascript URIs.
+ * Strips dangerous HTML tags, inline executable scripts, and `javascript:` URIs from untrusted strings.
+ * Used prior to rendering memories or persisting them into state or Firestore.
  */
 export function sanitizeText(str: string): string {
   if (typeof str !== 'string') return '';
@@ -252,8 +293,18 @@ export function sanitizeText(str: string): string {
 }
 
 /**
- * Validates and normalizes imported memory JSON files with security bounds,
- * XSS sanitization, payload limits, and prototype pollution defenses.
+ * Validates, normalizes, and sanitizes imported memory JSON payloads with strict security bounds:
+ * 
+ * DEFENSE-IN-DEPTH CONTROLS:
+ * 1. Payload Limit: Rejects JSON strings larger than 1MB to prevent client-side parsing DoS.
+ * 2. Structure Normalization: Accepts either an array of memory objects or `{ memories: [...] }`.
+ * 3. Array Bounds: Caps imported items to `MAX_ITEMS = 300` to prevent memory flooding.
+ * 4. Content Bounds: Restricts single memory strings to `MAX_CONTENT_LENGTH = 1000` chars.
+ * 5. Prototype Pollution Defense: Explicitly checks for and drops objects carrying `__proto__`,
+ *    `constructor`, or `prototype` keys.
+ * 6. Content & Tag Sanitization: Runs all strings through `sanitizeText()` to eliminate script tags or XSS vectors.
+ * 7. Category Allowlist: Enforces category schema (`stack`, `project`, `preference`, `constraint`, `fact`, `instruction`),
+ *    defaulting invalid categories safely to `'fact'`.
  */
 export function validateAndParseMemoryJson(rawJson: string): { success: boolean; data?: MemoryItem[]; error?: string } {
   try {
@@ -384,7 +435,22 @@ She looked down at her gloved fingers, stained with conductive lubricant. Neo-Ko
 }
 
 /**
- * Fast rule-based heuristic context extractor used as immediate safety-net/fallback.
+ * Fast, deterministic rule-based heuristic fact extractor.
+ * 
+ * ARCHITECTURAL PURPOSE & FALLBACK ROLE:
+ * - Runs synchronously on the client side whenever offline, unauthenticated, or awaiting LLM extraction.
+ * - Extracts structured facts across 5 key dimensions:
+ *   1. Tech Stack: "my tech stack is...", "we use...", "stack:..."
+ *   2. Preferences: "i prefer...", "i like...", "my preference is..."
+ *   3. Constraints: "never suggest...", "don't use...", "cannot eat..."
+ *   4. Projects: "i am working on...", "we are building..."
+ *   5. Instructions / Facts: "remember that...", "note that...", "keep in mind that..."
+ * 
+ * DUPLICATE FILTERING ENGINE:
+ * - Employs string normalization (lowercasing, punctuation stripping) to test incoming matches against:
+ *   a) Exact matches in existing profile memories.
+ *   b) Substring inclusion (e.g., if "Next.js" is already recorded, "Next.js." won't re-add).
+ *   c) In-flight duplicate detection within the current message.
  */
 export function extractFactsHeuristic(
   userMessage: string,

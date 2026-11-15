@@ -1,3 +1,34 @@
+/**
+ * ============================================================================
+ * Memento AI — State Orchestration, Profile Scoping & Memory Synchronization
+ * ============================================================================
+ * 
+ * Architecture Overview:
+ * `usePersonaManager` is the master custom hook orchestrating the client-side state of Memento:
+ * 
+ * 1. Multi-Profile Workspaces & Auto-Provisioning:
+ *    - On first launch, if no profiles exist in local storage, automatically seeds the default
+ *      "Personal" profile (`DEFAULT_INITIAL_PROFILE`).
+ *    - Enforces the strict Proof-of-Concept limit: `POC_MAX_PROFILES = 2` (Users can add 1 extra
+ *      isolated workspace, e.g., "Work & Code" or "Creative Writing").
+ *    - Handles profile selection, inline renaming (✎), and cascading deletion (deleting a profile
+ *      safely purges its isolated memories and conversations).
+ * 
+ * 2. Strict Memory Isolation:
+ *    - Filters the global memory array (`memories`) through `getMemoriesForPersona()` so that
+ *      only facts belonging to the active profile's ID are passed to Gemini during chat.
+ *    - Prevents cross-profile memory leakage between independent workspaces.
+ * 
+ * 3. Real-Time Chat & Automatic AI Fact Extraction:
+ *    - Sends prompts to `/api/chat` via Server-Sent Events (SSE) streaming.
+ *    - Attaches comprehensive generation metadata (`generationDetails`) to each message for
+ *      the Developer Code Inspector modal.
+ *    - In the background, triggers `extractFactsFromChat()` without blocking chat streaming.
+ *    - When new facts/preferences are learned, immediately commits them to the profile's
+ *      Memory Bank state (`setMemories`) without requiring a page reload, and surfaces a floating notification.
+ * ============================================================================
+ */
+
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Persona,

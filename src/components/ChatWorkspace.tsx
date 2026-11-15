@@ -1,3 +1,25 @@
+/**
+ * =================================================================================================
+ * ARCHITECTURE MODULE: Chat Workspace & Transparent Context View (ChatWorkspace.tsx)
+ * =================================================================================================
+ *
+ * PURPOSE & RESPONSIBILITY:
+ * The primary interactive chat canvas for Memento. It manages:
+ * 1. Conversational Feed: Renders chat messages with role distinction (User vs AI Assistant).
+ * 2. Real-Time Streaming Indicator: Smooth visual token streaming with pulsating cursor.
+ * 3. Transparent Memory Recall Trays: Collapsible per-message accordion ("▸ Used X memories")
+ *    showing the exact profile facts that were injected into that specific turn's prompt context.
+ * 4. Developer / Code Inspector Bridge: A dedicated "View Generation Code" button on every AI
+ *    bubble that summons `DevInspectorModal` to review raw system instructions and LLM configs.
+ * 5. Auto-Learned Memory Notification: Floating real-time toast that pops up when background
+ *    fact extraction discovers and persists new preferences/constraints into the active profile.
+ * 6. Demo Quota Counter: Visual indicator of message consumption against the 50-message limit.
+ *
+ * ZERO RUNTIME MODIFICATION GUARD:
+ * Layout, Tailwind CSS classes, event handlers, and modal lifecycles are strictly preserved.
+ * =================================================================================================
+ */
+
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Send,

@@ -1,6 +1,27 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+ * ============================================================================
+ * Memento AI — Client-Side Firebase Configuration & Identity Gateway
+ * ============================================================================
+ * 
+ * Architecture Overview:
+ * This module configures the client-side Firebase Web SDK (v13+ modular API):
+ * 
+ * 1. Client-Side Authentication:
+ *    - Provides Google Sign-In via `signInWithPopup(auth, googleProvider)` and
+ *      email/password authentication (`signInWithEmailAndPassword`, `createUserWithEmailAndPassword`).
+ *    - Automatically handles session persistence and triggers `onAuthStateChanged` callbacks.
+ * 
+ * 2. Secure Token Exchange (Zero Secret Exposure):
+ *    - Exposes `getCurrentIdToken()`, which extracts the short-lived, cryptographically signed
+ *      Firebase ID Token from the client auth session.
+ *    - The frontend passes this token in `Authorization: Bearer <token>` on all requests to
+ *      `server.ts`, where `firebase-admin` verifies it server-side.
+ *    - Client code NEVER has access to the Firebase Admin service account key or raw database credentials.
+ * 
+ * 3. Quota Inspection:
+ *    - Exposes `fetchUserQuota()`, communicating with `/api/user-quota` to sync live remaining
+ *      demo message credits against the server-side Cloud Firestore quota record.
+ * ============================================================================
  */
 
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';

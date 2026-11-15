@@ -1,3 +1,23 @@
+/**
+ * =================================================================================================
+ * ARCHITECTURE MODULE: Memory Bank Management Drawer (MemoryDrawer.tsx)
+ * =================================================================================================
+ *
+ * PURPOSE & RESPONSIBILITY:
+ * Provides user-facing transparent governance over their isolated context memory:
+ * 1. CRUD Operations: Add, edit, pin, and delete individual profile memories.
+ * 2. Semantic Categorization: Tagging memories as `stack`, `project`, `preference`,
+ *    `constraint`, `fact`, or `instruction`.
+ * 3. Search & Category Filtering: Real-time full-text search across content, categories, and tags.
+ * 4. Cross-Persona Context Linking: Toggle global memory sharing (`linkGlobalMemory`).
+ * 5. Secure JSON Import & Export: Backup profile facts to local JSON or load external schemas
+ *    with sanitization and payload bounds.
+ *
+ * ZERO RUNTIME MODIFICATION GUARD:
+ * Layout, Tailwind CSS classes, event handlers, and data flow are strictly preserved.
+ * =================================================================================================
+ */
+
 import React, { useState, useRef } from 'react';
 import {
   X,
