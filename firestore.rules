@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Auth validation helper
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    // Owner check: user can only access their own document tree
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Payload validation: limit individual writes to 64KB
+    function isValidPayload() {
+      return request.resource.size() < 64 * 1024;
+    }
+
+    // Users collection: stores quota and metadata
+    match /users/{userId} {
+      // User can read their own quota record
+      allow read: if isOwner(userId);
+      
+      // User cannot overwrite or tamper with messageCount or system fields from the client
+      // Only server-side Firebase Admin SDK can increment messageCount
+      allow create: if isOwner(userId) && isValidPayload() && 
+        (!request.resource.data.keys().hasAny(['messageCount', 'adminRole']));
+        
+      allow update: if isOwner(userId) && isValidPayload() && 
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['messageCount', 'adminRole']));
+        
+      allow delete: if isOwner(userId);
+
+      // Subcollections: user profiles, memories, and chats
+      match /profiles/{profileId} {
+        allow read, write: if isOwner(userId) && isValidPayload();
+      }
+
+      match /memories/{memoryId} {
+        allow read, write: if isOwner(userId) && isValidPayload();
+      }
+
+      match /chats/{chatId} {
+        allow read, write: if isOwner(userId) && isValidPayload();
+      }
+    }
+
+    // Deny all other access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

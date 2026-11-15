@@ -240,32 +240,77 @@ export function buildContextPrompt(
 }
 
 /**
- * Validates and normalizes imported memory JSON files.
+ * Sanitizes input strings by stripping HTML tags, scripts, and javascript URIs.
+ */
+export function sanitizeText(str: string): string {
+  if (typeof str !== 'string') return '';
+  return str
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/javascript:/gi, '')
+    .trim();
+}
+
+/**
+ * Validates and normalizes imported memory JSON files with security bounds,
+ * XSS sanitization, payload limits, and prototype pollution defenses.
  */
 export function validateAndParseMemoryJson(rawJson: string): { success: boolean; data?: MemoryItem[]; error?: string } {
   try {
+    // 1. Enforce payload size limit (max 1MB)
+    if (rawJson.length > 1024 * 1024) {
+      return { success: false, error: 'JSON file exceeds the 1MB security limit.' };
+    }
+
     const parsed = JSON.parse(rawJson);
-    const items = Array.isArray(parsed) ? parsed : parsed.memories;
+    const items = Array.isArray(parsed) ? parsed : parsed?.memories;
 
     if (!Array.isArray(items)) {
       return { success: false, error: 'JSON must contain an array of memory objects or a { memories: [...] } property.' };
     }
 
+    // 2. Cap maximum item count to prevent denial of service (max 300 memories)
+    const MAX_ITEMS = 300;
+    const MAX_CONTENT_LENGTH = 1000;
+    const slice = items.slice(0, MAX_ITEMS);
+
     const validated: MemoryItem[] = [];
-    for (const item of items) {
+    for (const item of slice) {
       if (!item || typeof item !== 'object') continue;
+
+      // Prototype pollution defense
+      const keys = Object.keys(item);
+      if (keys.some((k) => k === '__proto__' || k === 'constructor' || k === 'prototype')) {
+        continue;
+      }
+
       if (!item.content || typeof item.content !== 'string') continue;
 
+      // Sanitize and bound content length
+      const cleanContent = sanitizeText(item.content).slice(0, MAX_CONTENT_LENGTH);
+      if (!cleanContent) continue;
+
+      const cleanTags = Array.isArray(item.tags)
+        ? item.tags
+            .filter((t: unknown) => typeof t === 'string')
+            .map((t: string) => sanitizeText(t).slice(0, 50))
+            .filter(Boolean)
+        : [];
+
       validated.push({
-        id: item.id && typeof item.id === 'string' ? item.id : `mem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        personaId: item.personaId && typeof item.personaId === 'string' ? item.personaId : 'work_code',
+        id: item.id && typeof item.id === 'string' && item.id.length < 64
+          ? sanitizeText(item.id)
+          : `mem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        personaId: item.personaId && typeof item.personaId === 'string' && item.personaId.length < 64
+          ? sanitizeText(item.personaId)
+          : 'work_code',
         category: (['stack', 'project', 'preference', 'constraint', 'fact', 'instruction'].includes(item.category)
           ? item.category
           : 'fact') as MemoryItem['category'],
-        content: item.content.trim(),
+        content: cleanContent,
         isPinned: Boolean(item.isPinned),
-        createdAt: item.createdAt || new Date().toISOString(),
-        tags: Array.isArray(item.tags) ? item.tags.filter((t: unknown) => typeof t === 'string') : []
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+        tags: cleanTags
       });
     }
 

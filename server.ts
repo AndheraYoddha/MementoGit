@@ -20,7 +20,91 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const server = http.createServer(app);
 
-app.use(express.json({ limit: '10mb' }));
+// Enforce reasonable JSON body limit (defends against large payload exhaustion)
+app.use(express.json({ limit: '2mb' }));
+
+// Defensive HTTP Security Headers & Controlled CORS Middleware
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
+
+// In-Memory Sliding Window Rate Limiter
+interface RateLimitRecord {
+  count: number;
+  resetAt: number;
+}
+const rateLimitStore = new Map<string, RateLimitRecord>();
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, record] of rateLimitStore.entries()) {
+    if (now > record.resetAt) {
+      rateLimitStore.delete(key);
+    }
+  }
+}, 300000).unref();
+
+function createRateLimiter(options: { windowMs: number; max: number; message: string }) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const authHeader = req.headers.authorization || '';
+    const key = `${clientIp}:${authHeader.slice(-16)}`;
+
+    const now = Date.now();
+    const record = rateLimitStore.get(key);
+
+    if (!record || now > record.resetAt) {
+      rateLimitStore.set(key, { count: 1, resetAt: now + options.windowMs });
+      return next();
+    }
+
+    if (record.count >= options.max) {
+      const retryAfter = Math.ceil((record.resetAt - now) / 1000);
+      res.setHeader('Retry-After', retryAfter);
+      res.status(429).json({ error: options.message, retryAfterSeconds: retryAfter });
+      return;
+    }
+
+    record.count++;
+    next();
+  };
+}
+
+const chatRateLimiter = createRateLimiter({
+  windowMs: 60000,
+  max: 30,
+  message: 'Rate limit exceeded: too many chat requests. Please wait a moment.'
+});
+
+const extractionRateLimiter = createRateLimiter({
+  windowMs: 60000,
+  max: 30,
+  message: 'Rate limit exceeded: too many memory extraction requests.'
+});
+
+// Helper to mask any sensitive API keys or credentials in error messages
+function sanitizeLogText(msg: string): string {
+  return msg
+    .replace(/AIza[0-9A-Za-z-_]{35}/g, 'AIza...[REDACTED]')
+    .replace(/(?:key|token|secret)=([^\s&]+)/gi, '$1=[REDACTED]');
+}
 
 const apiKey = process.env.GEMINI_API_KEY || '';
 const MAX_DEMO_MESSAGES = parseInt(process.env.MAX_DEMO_MESSAGES || '50', 10);
@@ -127,7 +211,7 @@ app.get('/api/user-quota', async (req, res) => {
 });
 
 // Server-side chat generation endpoint with SSE streaming & Firestore quota enforcement
-app.post('/api/chat', async (req, res) => {
+app.post('/api/chat', chatRateLimiter, async (req, res) => {
   const {
     persona,
     userMessage,
@@ -151,11 +235,28 @@ app.post('/api/chat', async (req, res) => {
     return;
   }
 
+  // Length bounding defense against memory exhaustion
+  if (typeof userMessage !== 'string' || userMessage.length > 8000) {
+    res.status(400).json({ error: 'Message content exceeds maximum allowed length (8000 characters).' });
+    return;
+  }
+
   // 1. Verify user authentication and enforce message quota
   const authUser = await verifyAuthToken(req);
+  const isBYOK = Boolean(userApiKey && userApiKey.trim().length > 0);
+
+  // Require authentication to consume server-side demo credits
+  if (!isBYOK && !authUser) {
+    res.status(401).json({
+      error: 'Authentication required. Please sign in to use your demo message allowance, or enter your own Gemini API key (BYOK).',
+      authenticated: false
+    });
+    return;
+  }
+
   let currentCount = 0;
 
-  if (authUser && adminDb) {
+  if (!isBYOK && authUser && adminDb) {
     try {
       const userRef = adminDb.collection('users').doc(authUser.uid);
       const userDoc = await userRef.get();
@@ -298,7 +399,7 @@ app.post('/api/chat', async (req, res) => {
           streamSuccess = true;
           return;
         } catch (mErr) {
-          console.warn(`Model ${modelName} stream failed:`, (mErr as Error).message);
+          console.warn(`Model ${modelName} stream failed:`, sanitizeLogText((mErr as Error).message));
           lastError = mErr as Error;
         }
       }
@@ -338,19 +439,19 @@ app.post('/api/chat', async (req, res) => {
         });
         return;
       } catch (mErr) {
-        console.warn(`Model ${modelName} call failed:`, (mErr as Error).message);
+        console.warn(`Model ${modelName} call failed:`, sanitizeLogText((mErr as Error).message));
         lastError = mErr as Error;
       }
     }
 
     if (lastError) throw lastError;
   } catch (error) {
-    console.error('Server-side Gemini generation error:', error);
+    console.error('Server-side Gemini generation error:', sanitizeLogText((error as Error).message));
     const fallbackText = generateSimulatedResponse(persona, userMessage, activeMemories || []);
 
     if (stream) {
       res.write(`data: ${JSON.stringify({ chunk: fallbackText })}\n\n`);
-      res.write(`data: ${JSON.stringify({ done: true, isSimulated: true, error: (error as Error).message, modelUsed: 'gemini-flash (Fallback)' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, isSimulated: true, error: sanitizeLogText((error as Error).message), modelUsed: 'gemini-flash (Fallback)' })}\n\n`);
       res.end();
       return;
     }
@@ -358,7 +459,7 @@ app.post('/api/chat', async (req, res) => {
     res.json({
       text: fallbackText,
       isSimulated: true,
-      error: (error as Error).message,
+      error: sanitizeLogText((error as Error).message),
       modelUsed: 'gemini-flash (Fallback)',
       systemInstruction
     });
@@ -366,7 +467,7 @@ app.post('/api/chat', async (req, res) => {
 });
 
 // Background endpoint for Automatic AI Fact Extraction (Does NOT consume demo message quota)
-app.post('/api/extract-facts', async (req, res) => {
+app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
   const {
     userMessage,
     assistantResponse,
@@ -381,6 +482,24 @@ app.post('/api/extract-facts', async (req, res) => {
 
   if (!userMessage || typeof userMessage !== 'string' || !userMessage.trim()) {
     res.json({ facts: [] });
+    return;
+  }
+
+  // Length bounding defense against payload abuse
+  if (userMessage.length > 4000) {
+    res.status(400).json({ error: 'Message exceeds maximum allowed length for fact extraction (4000 characters).', facts: [] });
+    return;
+  }
+
+  // Require Firebase authentication or client BYOK key
+  const authUser = await verifyAuthToken(req);
+  const isBYOK = Boolean(userApiKey && userApiKey.trim().length > 0);
+
+  if (!isBYOK && !authUser) {
+    res.status(401).json({
+      error: 'Authentication required for memory extraction.',
+      facts: []
+    });
     return;
   }
 
@@ -466,7 +585,7 @@ EXTRACTION RULES:
           break;
         }
       } catch (err) {
-        console.warn(`Extraction with ${modelName} failed:`, (err as Error).message);
+        console.warn(`Extraction with ${modelName} failed:`, sanitizeLogText((err as Error).message));
       }
     }
 
@@ -486,7 +605,7 @@ EXTRACTION RULES:
     const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
     res.json({ facts: fallbackFacts, source: 'heuristic-fallback' });
   } catch (error) {
-    console.error('Fact extraction error:', error);
+    console.error('Fact extraction error:', sanitizeLogText((error as Error).message));
     const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
     res.json({ facts: fallbackFacts, source: 'heuristic-fallback' });
   }

@@ -126,3 +126,34 @@ test('extractFactsHeuristic returns empty on generic conversational chit-chat', 
 
   assert.equal(facts.length, 0);
 });
+
+test('validateAndParseMemoryJson sanitizes malicious HTML and script tags', () => {
+  const maliciousJson = JSON.stringify([
+    {
+      content: '<script>alert("xss")</script>Use React 19 and <img src=x onerror=alert(1)> Tailwind.',
+      category: 'stack'
+    }
+  ]);
+
+  const result = validateAndParseMemoryJson(maliciousJson);
+  assert.equal(result.success, true);
+  assert.ok(result.data);
+  assert.equal(result.data.length, 1);
+  assert.equal(result.data[0].content.includes('<script>'), false);
+  assert.equal(result.data[0].content.includes('<img'), false);
+  assert.equal(result.data[0].content.includes('alert('), false);
+  assert.ok(result.data[0].content.includes('Use React 19 and  Tailwind.'));
+});
+
+test('validateAndParseMemoryJson guards against prototype pollution attacks', () => {
+  const pollutionJson = '[{"__proto__": {"admin": true}, "content": "Valid stack detail", "category": "stack"}]';
+  const result = validateAndParseMemoryJson(pollutionJson);
+  assert.equal(result.success, false);
+});
+
+test('validateAndParseMemoryJson rejects oversized JSON payload > 1MB', () => {
+  const oversized = 'a'.repeat(1024 * 1024 + 10);
+  const result = validateAndParseMemoryJson(oversized);
+  assert.equal(result.success, false);
+  assert.ok(result.error?.includes('1MB'));
+});
