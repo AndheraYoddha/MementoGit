@@ -254,7 +254,7 @@ app.post('/api/chat', async (req, res) => {
       parts: [{ text: userMessage }]
     });
 
-    const candidateModels = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+    const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
     let lastError: Error | null = null;
     let streamSuccess = false;
 
@@ -265,18 +265,23 @@ app.post('/api/chat', async (req, res) => {
 
       for (const modelName of candidateModels) {
         try {
-          const streamResponse = await client.models.generateContentStream({
+          const streamPromise = client.models.generateContentStream({
             model: modelName,
             contents,
             config: {
               systemInstruction,
               temperature: 0.7,
-              topP: 0.95,
-              thinkingConfig: {
-                thinkingLevel: ThinkingLevel.LOW
-              }
+              topP: 0.95
             }
           });
+
+          // Prevent long model freezes: fallback to next candidate if no response in 7s
+          const streamResponse = await Promise.race([
+            streamPromise,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`Timeout: ${modelName} took >7s to connect`)), 7000)
+            )
+          ]);
 
           let fullText = '';
           for await (const chunk of streamResponse) {
@@ -307,18 +312,22 @@ app.post('/api/chat', async (req, res) => {
     // Non-streaming fallback
     for (const modelName of candidateModels) {
       try {
-        const response = await client.models.generateContent({
+        const responsePromise = client.models.generateContent({
           model: modelName,
           contents,
           config: {
             systemInstruction,
             temperature: 0.7,
-            topP: 0.95,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW
-            }
+            topP: 0.95
           }
         });
+
+        const response = await Promise.race([
+          responsePromise,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Timeout: ${modelName} took >7s to respond`)), 7000)
+          )
+        ]);
 
         await recordMessageSuccess();
         res.json({
@@ -429,12 +438,12 @@ EXTRACTION RULES:
   ]
 }`;
 
-    const candidateModels = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+    const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
     let extractedJson: { facts: ExtractedFact[] } | null = null;
 
     for (const modelName of candidateModels) {
       try {
-        const response = await client.models.generateContent({
+        const responsePromise = client.models.generateContent({
           model: modelName,
           contents: [{ role: 'user', parts: [{ text: extractionPrompt }] }],
           config: {
@@ -442,6 +451,13 @@ EXTRACTION RULES:
             temperature: 0.1,
           }
         });
+
+        const response = await Promise.race([
+          responsePromise,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Timeout: ${modelName} extraction took >5s`)), 5000)
+          )
+        ]);
 
         const rawText = response.text || '';
         const parsed = JSON.parse(rawText);
