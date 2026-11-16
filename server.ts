@@ -72,8 +72,8 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   // Enable legacy cross-site scripting filter in older browsers
   res.setHeader('X-XSS-Protection', '1; mode=block');
-  // Required so Firebase Google Sign-In popups can safely communicate postMessage back to app
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  // Note: Cross-Origin-Opener-Policy is deliberately omitted so that Firebase Auth
+  // Google Sign-In popups (hosted on firebaseapp.com) can communicate postMessage back to window.opener.
 
   const origin = req.headers.origin;
   if (origin) {

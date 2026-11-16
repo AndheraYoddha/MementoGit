@@ -16,7 +16,7 @@
  * =================================================================================================
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Mail,
   Lock,
@@ -27,12 +27,15 @@ import {
   CheckCircle2,
   Loader2,
   ShieldCheck,
-  X
+  X,
+  ExternalLink
 } from 'lucide-react';
 import {
   auth,
   googleProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -66,7 +69,30 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
     setSuccessNotice(null);
   };
 
-  // Google Sign-In Handler
+  // Check for returning redirect authentication on page load
+  useEffect(() => {
+    if (!auth) return;
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result?.user) {
+          const fbUser = result.user;
+          const appUser: AppUser = {
+            uid: fbUser.uid,
+            email: fbUser.email,
+            displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Memento User',
+            photoURL: fbUser.photoURL,
+            isMockUser: false
+          };
+          setStoredMockUser(appUser);
+          onLoginSuccess(appUser);
+        }
+      })
+      .catch((err: unknown) => {
+        console.warn('Google Redirect Result check error:', err);
+      });
+  }, [onLoginSuccess]);
+
+  // Google Sign-In Handler (Popup)
   const handleGoogleSignIn = async () => {
     clearMessages();
     setIsLoadingGoogle(true);
@@ -90,19 +116,48 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
       setStoredMockUser(appUser);
       onLoginSuccess(appUser);
     } catch (err: unknown) {
+      console.error('Firebase Google Sign-In Error:', err);
       const code = (err as { code?: string })?.code;
+      const currentHost = window.location.hostname;
+
       if (code === 'auth/popup-closed-by-user') {
-        setErrorMessage('Sign-in popup was closed before completing.');
+        setErrorMessage('Sign-in popup was closed before completing, or was blocked by browser privacy/cookie settings.');
       } else if (code === 'auth/cancelled-popup-request') {
         setErrorMessage('Sign-in process was cancelled.');
       } else if (code === 'auth/popup-blocked') {
-        setErrorMessage('Pop-up window was blocked by your browser. Please allow popups for this site.');
+        setErrorMessage('Pop-up window was blocked by your browser. Please allow popups for this site or use redirect sign-in.');
       } else if (code === 'auth/unauthorized-domain') {
-        setErrorMessage('This domain is not authorized in Firebase. Please add this domain to Firebase Console > Authentication > Settings.');
+        setErrorMessage(`Domain "${currentHost}" is not authorized in Firebase. Please add "${currentHost}" or "trycloudflare.com" in Firebase Console > Authentication > Settings > Authorized domains.`);
       } else {
-        setErrorMessage(`Firebase Auth error: ${(err as Error).message || 'Sign in failed'}`);
+        setErrorMessage(`Firebase Auth error (${code || 'unknown'}): ${(err as Error).message || 'Sign in failed'}`);
       }
     } finally {
+      setIsLoadingGoogle(false);
+    }
+  };
+
+  // Google Sign-In via Full-Page Redirect (Fallback when popups or third-party cookies are blocked)
+  const handleGoogleRedirectSignIn = async () => {
+    clearMessages();
+    setIsLoadingGoogle(true);
+
+    if (!auth || !googleProvider) {
+      setErrorMessage('Firebase Authentication service is initializing. Please refresh and try again.');
+      setIsLoadingGoogle(false);
+      return;
+    }
+
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err: unknown) {
+      console.error('Firebase Google Redirect Error:', err);
+      const code = (err as { code?: string })?.code;
+      const currentHost = window.location.hostname;
+      if (code === 'auth/unauthorized-domain') {
+        setErrorMessage(`Domain "${currentHost}" is not authorized in Firebase. Please add "${currentHost}" or "trycloudflare.com" in Firebase Console > Authentication > Settings > Authorized domains.`);
+      } else {
+        setErrorMessage(`Redirect error (${code || 'unknown'}): ${(err as Error).message || 'Failed to start redirect'}`);
+      }
       setIsLoadingGoogle(false);
     }
   };
@@ -308,6 +363,18 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
                 </>
               )}
             </button>
+
+            {/* Pop-up trouble redirect fallback */}
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={handleGoogleRedirectSignIn}
+                disabled={isLoadingGoogle || isLoadingEmail}
+                className="text-[11px] text-gray-500 hover:text-gray-800 underline transition cursor-pointer"
+              >
+                Popup blocked? Sign in via Redirect &rarr;
+              </button>
+            </div>
 
             {/* Divider */}
             <div className="relative my-4 flex items-center justify-center">
