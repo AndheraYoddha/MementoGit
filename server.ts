@@ -61,8 +61,15 @@ const server = http.createServer(app);
 app.use(express.json({ limit: '2mb' }));
 
 // ----------------------------------------------------------------------------
-// 1. Defensive HTTP Security Headers & Controlled CORS Middleware
+// 1. Defensive HTTP Security Headers & Strict CORS Allowlist
 // ----------------------------------------------------------------------------
+const CORS_ALLOWED_ORIGINS = new Set([
+  'https://memento-7d7c1.web.app',
+  'https://memento-7d7c1.firebaseapp.com',
+  'http://localhost:3000',
+  'http://localhost:5173'
+]);
+
 app.use((req, res, next) => {
   // Prevent browser MIME-sniffing away from the declared content-type
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -76,7 +83,7 @@ app.use((req, res, next) => {
   // Google Sign-In popups (hosted on firebaseapp.com) can communicate postMessage back to window.opener.
 
   const origin = req.headers.origin;
-  if (origin) {
+  if (origin && CORS_ALLOWED_ORIGINS.has(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -228,6 +235,13 @@ if (apiKey && apiKey.trim().length > 0) {
     }
   });
 }
+
+// ----------------------------------------------------------------------------
+// 3b. Cloud Run Health Check Endpoint
+// ----------------------------------------------------------------------------
+app.get('/healthz', (_req, res) => {
+  res.status(200).json({ status: 'ok' });
+});
 
 // ----------------------------------------------------------------------------
 // 4. Server Health, Model Status & Quota Endpoint
@@ -484,15 +498,34 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
   }
 
   let currentCount = 0;
+  let quotaReserved = false;
 
+  // Atomic quota check + reservation via Firestore transaction (prevents TOCTOU race)
   if (!isBYOK && authUser && adminDb) {
     try {
       const userRef = adminDb.collection('users').doc(authUser.uid);
-      const userDoc = await userRef.get();
-      const userData = userDoc.data();
-      currentCount = (userData && typeof userData.messageCount === 'number') ? userData.messageCount : 0;
+      const txResult = await adminDb.runTransaction(async (transaction) => {
+        const userDoc = await transaction.get(userRef);
+        const userData = userDoc.data();
+        const count = (userData && typeof userData.messageCount === 'number') ? userData.messageCount : 0;
 
-      if (currentCount >= MAX_DEMO_MESSAGES) {
+        if (count >= MAX_DEMO_MESSAGES) {
+          return { blocked: true, count };
+        }
+
+        // Atomically reserve one message slot inside the transaction
+        transaction.set(userRef, {
+          messageCount: FieldValue.increment(1),
+          lastActive: new Date().toISOString(),
+          email: authUser.email || null
+        }, { merge: true });
+
+        return { blocked: false, count };
+      });
+
+      currentCount = txResult.count;
+
+      if (txResult.blocked) {
         res.status(429).json({
           error: `Demo limit reached (${MAX_DEMO_MESSAGES}/${MAX_DEMO_MESSAGES} messages used). Thank you for testing Memento!`,
           limitReached: true,
@@ -501,8 +534,10 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
         });
         return;
       }
+
+      quotaReserved = true;
     } catch (err) {
-      console.warn('Quota check error (continuing gracefully):', err);
+      console.warn('Quota transaction error (continuing gracefully):', err);
     }
   }
 
@@ -511,8 +546,9 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
   const plainTextInstruction = 'Respond in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks). Express concepts directly and conversationally in fluent paragraphs, keeping structured markdown strictly out of the response.';
   const systemInstruction = `${buildContextPrompt(persona, activeMemories || [], false)}\n\n${plainTextInstruction}`;
 
-  // Helper to record successful message count in Firestore
+  // Helper to record successful message count in Firestore (no-op if already reserved atomically)
   const recordMessageSuccess = async () => {
+    if (quotaReserved) return; // Already incremented inside the transaction
     if (authUser && adminDb) {
       try {
         await adminDb.collection('users').doc(authUser.uid).set({
@@ -532,8 +568,9 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
 
     if (stream) {
       res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
 
       const words = simulatedText.split(' ');
       for (let i = 0; i < words.length; i++) {
@@ -593,8 +630,9 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
 
     if (stream) {
       res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
 
       for (const modelName of candidateModels) {
         try {
@@ -968,10 +1006,26 @@ app.post('/api/sync', async (req, res) => {
 // Setup Live API WebSocket bridge on /api/live
 const wss = new WebSocketServer({ noServer: true });
 
-server.on('upgrade', (request, socket, head) => {
+server.on('upgrade', async (request, socket, head) => {
   const host = request.headers.host || 'localhost:3000';
-  const pathname = new URL(request.url || '', `http://${host}`).pathname;
+  const url = new URL(request.url || '', `http://${host}`);
+  const pathname = url.pathname;
   if (pathname === '/api/live' || pathname === '/live') {
+    // Fix #2: Authenticate WebSocket connections via ?token=<idToken> query param
+    const idToken = url.searchParams.get('token');
+    if (!idToken || !adminAuth) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    try {
+      await adminAuth.verifyIdToken(idToken);
+    } catch (err) {
+      console.warn('WebSocket auth failed:', (err as Error).message);
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit('connection', ws, request);
     });
@@ -1065,7 +1119,7 @@ wss.on('connection', async (clientWs: WebSocket) => {
 // ----------------------------------------------------------------------------
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
-  const port = process.env.PORT || 3000;
+  const port = Number(process.env.PORT) || 3000;
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -1086,8 +1140,8 @@ async function startServer() {
     });
   }
 
-  server.listen(port, () => {
-    console.log(`Memento Server running on port ${port} (mode: ${isProduction ? 'production' : 'development'})`);
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Memento Server running on 0.0.0.0:${port} (mode: ${isProduction ? 'production' : 'development'})`);
   });
 }
 
