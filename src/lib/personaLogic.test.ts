@@ -8,7 +8,8 @@ import {
   validateAndParseMemoryJson,
   generateSimulatedResponse,
   profileToPersona,
-  extractFactsHeuristic
+  extractFactsHeuristic,
+  stripMarkdown
 } from './personaLogic.js';
 import { Profile } from '../types/index.js';
 
@@ -22,31 +23,63 @@ test('initial personas contain exactly the 3 required personas in order', () => 
   assert.equal(INITIAL_PERSONAS[2].name, 'Creative Writing');
 });
 
-test('getMemoriesForPersona isolates memories strictly without global if linkGlobal is false', () => {
-  const workMemories = getMemoriesForPersona(INITIAL_MEMORIES, 'work_code', false);
+test('getMemoriesForPersona isolates memories strictly for active persona', () => {
+  const workMemories = getMemoriesForPersona(INITIAL_MEMORIES, 'work_code');
   assert.ok(workMemories.length > 0);
   assert.ok(workMemories.every((m) => m.personaId === 'work_code'));
-  assert.equal(workMemories.some((m) => m.personaId === 'global'), false);
+  assert.equal(workMemories.some((m) => m.personaId === 'daily_life'), false);
   assert.equal(workMemories.some((m) => m.personaId === 'creative_writing'), false);
 });
 
-test('getMemoriesForPersona includes global memories when linkGlobal is true', () => {
-  const workWithGlobal = getMemoriesForPersona(INITIAL_MEMORIES, 'work_code', true);
-  const globalCount = INITIAL_MEMORIES.filter((m) => m.personaId === 'global').length;
-  const workOnlyCount = INITIAL_MEMORIES.filter((m) => m.personaId === 'work_code').length;
-
-  assert.equal(workWithGlobal.length, workOnlyCount + globalCount);
-  assert.ok(workWithGlobal.some((m) => m.personaId === 'global'));
+test('getMemoriesForPersona strictly returns only active persona memories regardless of flag', () => {
+  const workMemories = getMemoriesForPersona(INITIAL_MEMORIES, 'work_code', true);
+  assert.ok(workMemories.length > 0);
+  assert.ok(workMemories.every((m) => m.personaId === 'work_code'));
+  assert.equal(workMemories.some((m) => m.personaId === 'daily_life'), false);
+  assert.equal(workMemories.some((m) => m.personaId === 'creative_writing'), false);
 });
 
-test('buildContextPrompt formats context memories and strict boundaries', () => {
+test('buildContextPrompt formats context memories with strict profile isolation', () => {
   const persona = INITIAL_PERSONAS[0];
-  const mems = getMemoriesForPersona(INITIAL_MEMORIES, persona.id, true);
-  const prompt = buildContextPrompt(persona, mems, true);
+  const mems = getMemoriesForPersona(INITIAL_MEMORIES, persona.id);
+  const prompt = buildContextPrompt(persona, mems);
 
-  assert.ok(prompt.includes('ISOLATED CONTEXT MEMORIES'));
-  assert.ok(prompt.includes('LINKED GLOBAL MEMORIES'));
+  assert.ok(prompt.includes('ISOLATED CONTEXT MEMORIES FOR PROFILE: [WORK & CODE]'));
   assert.ok(prompt.includes('Stack: React, Next.js, Firebase & Gemini 1.5 Flash'));
+  assert.equal(prompt.includes('Tom'), false);
+  assert.equal(prompt.includes('George'), false);
+});
+
+test('buildContextPrompt strictly formats profile-specific facts and forbids markdown', () => {
+  const persona = INITIAL_PERSONAS[0];
+  const mems = getMemoriesForPersona(INITIAL_MEMORIES, persona.id);
+  const prompt = buildContextPrompt(persona, mems);
+
+  assert.ok(prompt.includes('=== ISOLATED CONTEXT MEMORIES FOR PROFILE: [WORK & CODE] ==='));
+  assert.ok(prompt.includes('without raw Markdown syntax'));
+  assert.equal(prompt.includes('=== LINKED GLOBAL MEMORIES ==='), false);
+  assert.equal(prompt.includes('[GLOBAL SHARED FACTS]'), false);
+});
+
+test('validateAndParseMemoryJson reassigns personaId to targetProfileId and generates fresh unique IDs', () => {
+  const sampleJson = JSON.stringify([
+    {
+      id: 'old_mem_id_123',
+      content: 'Imported specialized fact',
+      category: 'stack',
+      personaId: 'some_other_profile'
+    }
+  ]);
+
+  const targetProfileId = 'prof_target_workspace_456';
+  const result = validateAndParseMemoryJson(sampleJson, targetProfileId);
+
+  assert.equal(result.success, true);
+  assert.equal(result.data?.length, 1);
+  const imported = result.data![0];
+  assert.equal(imported.personaId, targetProfileId);
+  assert.notEqual(imported.id, 'old_mem_id_123');
+  assert.ok(imported.id.startsWith('mem_'));
 });
 
 test('validateAndParseMemoryJson parses valid array and normalizes keys', () => {
@@ -156,4 +189,18 @@ test('validateAndParseMemoryJson rejects oversized JSON payload > 1MB', () => {
   const result = validateAndParseMemoryJson(oversized);
   assert.equal(result.success, false);
   assert.ok(result.error?.includes('1MB'));
+});
+
+test('stripMarkdown cleans raw headers, bold/italics, backticks and blockquotes for plain-text bubbles', () => {
+  const raw = '### Heading 3\n**Bold Text** and *italic* with `inline code`\n> blockquote\n- Bullet item\n```js\nconst x = 1;\n```';
+  const cleaned = stripMarkdown(raw);
+  assert.equal(cleaned.includes('###'), false);
+  assert.equal(cleaned.includes('**'), false);
+  assert.equal(cleaned.includes('`'), false);
+  assert.equal(cleaned.includes('>'), false);
+  assert.ok(cleaned.includes('Heading 3'));
+  assert.ok(cleaned.includes('Bold Text'));
+  assert.ok(cleaned.includes('inline code'));
+  assert.ok(cleaned.includes('Bullet item'));
+  assert.ok(cleaned.includes('const x = 1;'));
 });

@@ -27,7 +27,6 @@ import {
   Pin,
   Download,
   Upload,
-  Globe,
   Search,
   Check,
   AlertCircle,
@@ -44,11 +43,10 @@ interface MemoryDrawerProps {
   onAddMemory: (memory: Omit<MemoryItem, 'id' | 'createdAt'>) => void;
   onDeleteMemory: (id: string) => void;
   onTogglePin: (id: string) => void;
-  linkGlobalMemory: boolean;
-  onToggleLinkGlobal: () => void;
   onExportMemories: (target?: 'current' | 'all') => void;
   onImportMemories: (file: File) => Promise<{ success: boolean; count?: number; error?: string }>;
   onResetDefaultMemories: () => void;
+  onRefreshCloud?: () => void;
 }
 
 const CATEGORIES: Array<{ key: MemoryCategory; label: string }> = [
@@ -68,11 +66,10 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   onAddMemory,
   onDeleteMemory,
   onTogglePin,
-  linkGlobalMemory,
-  onToggleLinkGlobal,
   onExportMemories,
   onImportMemories,
-  onResetDefaultMemories
+  onResetDefaultMemories,
+  onRefreshCloud
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -97,7 +94,6 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   });
 
   const personaOnlyCount = memories.filter((m) => m.personaId === activePersona.id).length;
-  const globalCount = memories.filter((m) => m.personaId === 'global').length;
 
   const handleAddNewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -181,43 +177,14 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
             </button>
           </div>
 
-          {/* Global Memory Link Switch & Controls */}
+          {/* Action Toolbar */}
           <div className="p-4 bg-white border-b border-gray-200 space-y-3">
-            {/* Link Global Memory Toggle */}
-            <div className="flex items-center justify-between p-3 rounded-lg bg-gray-50 border border-gray-200">
-              <div className="flex items-center gap-2.5">
-                <Globe className="w-4 h-4 text-gray-600" />
-                <div>
-                  <div className="text-xs font-semibold text-gray-900">Link Global Memory</div>
-                  <div className="text-[11px] text-gray-500">
-                    Share cross-persona preferences ({globalCount} global tags)
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={linkGlobalMemory}
-                onClick={onToggleLinkGlobal}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  linkGlobalMemory ? 'bg-gray-900' : 'bg-gray-300'
-                }`}
-              >
-                <span
-                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition duration-200 ease-in-out ${
-                    linkGlobalMemory ? 'translate-x-4' : 'translate-x-0'
-                  }`}
-                />
-              </button>
-            </div>
-
             {/* Import / Export & Action Toolbar */}
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => onExportMemories('current')}
-                className="flex-1 py-1.5 px-3 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                className="flex-1 py-2 px-3 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 transition cursor-pointer min-h-[44px]"
                 title="Export memories to JSON"
               >
                 <Download className="w-3.5 h-3.5 text-gray-500" />
@@ -227,7 +194,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex-1 py-1.5 px-3 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                className="flex-1 py-2 px-3 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 transition cursor-pointer min-h-[44px]"
                 title="Import memories from JSON"
               >
                 <Upload className="w-3.5 h-3.5 text-gray-500" />
@@ -236,11 +203,12 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
 
               <button
                 type="button"
-                onClick={onResetDefaultMemories}
-                title="Reset to default persona memories"
-                className="p-2 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 text-gray-500 hover:text-gray-900 transition cursor-pointer"
+                onClick={onRefreshCloud || onResetDefaultMemories}
+                title="Reload memories from cloud"
+                aria-label="Reload memories from cloud"
+                className="p-2 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 text-gray-500 hover:text-gray-900 transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className="w-4 h-4" />
               </button>
 
               <input
@@ -383,8 +351,6 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
               </div>
             ) : (
               filteredMemories.map((mem) => {
-                const isGlobal = mem.personaId === 'global';
-
                 return (
                   <div
                     key={mem.id}
@@ -395,12 +361,6 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                         <span className="text-[9px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded bg-gray-100 text-gray-700 border border-gray-200">
                           [{mem.category}]
                         </span>
-
-                        {isGlobal && (
-                          <span className="text-[9px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                            Global
-                          </span>
-                        )}
 
                         {mem.isPinned && (
                           <span className="text-gray-900" title="Pinned context">
@@ -442,7 +402,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
           <div className="p-3 bg-white border-t border-gray-200 text-center text-[11px] text-gray-500 flex items-center justify-between">
             <span>Isolated Memory Engine Active</span>
             <span className="font-mono text-gray-600 text-[10px]">
-              {personaOnlyCount} persona + {linkGlobalMemory ? globalCount : 0} global
+              {filteredMemories.length} profile {filteredMemories.length === 1 ? 'fact' : 'facts'}
             </span>
           </div>
         </div>

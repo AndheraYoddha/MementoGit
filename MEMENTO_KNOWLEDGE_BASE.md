@@ -1,7 +1,8 @@
-# Memento AI — Baseline Knowledge Base & Architectural Reference
+# Memento AI — Baseline Knowledge Base & Architectural Reference (v2.0.0)
 > **Document Status:** Complete & Current  
 > **Target Audience:** Future AI Agents, Engineering Onboarding, System Architects  
-> **Last Verified:** November 17, 2026  
+> **Release Version:** Memento v2.0.0  
+> **Last Verified:** November 17, 2026 (v2.0.0 Stable Release: Firestore Sync, Pure Memento Mode, BYOK Multi-Provider, Split Conversations & Wide UI)  
 > **Working Directory:** `c:\Users\Arman\antigravity\Memento-AI`  
 
 ---
@@ -10,18 +11,9 @@
 
 ### Git Baseline
 * **Active Branch:** `main` (Synchronized with `origin/main` at `https://github.com/AndheraYoddha/MementoGit.git`)
-* **Latest Commit Hash:** `5324ec234b290624e288c369a10ffcc394ed7488`
-* **Latest Commit Message:** `fix(auth): remove COOP header blocking OAuth popup and add redirect sign-in fallback`
-* **Recent Commit Log:**
-  1. `5324ec2` — `fix(auth): remove COOP header blocking OAuth popup and add redirect sign-in fallback`
-  2. `f56dd46` — `docs: comprehensive code annotation, textbook headers, and two-part README guide`
-  3. `df0de3f` — `security: comprehensive security audit and hardening pass across server, firestore rules, and input sanitization`
-  4. `2344ba2` — `perf: switch default model priority to gemini-3.1-flash-lite and add 7s fallback race timeout for instant sub-second streaming`
-  5. `769c9ae` — `feat: implement Option B automatic AI fact extraction and interactive developer code & prompt inspector`
-  6. `cbb1d10` — `docs: add comprehensive project walkthrough and architecture guide`
-  7. `12bccc6` — `feat: add help guide modal with notification indicator next to settings, raise quota to 50, and enable tunnel host`
-  8. `2eb8686` — `feat: complete Memento PoC with Firebase Auth, Cloud Firestore quota, and Gemini streaming`
-* **Working Tree State:** Clean (0 uncommitted or untracked changes).
+* **Milestone:** Memento v2.0.0 (Firestore Cloud Sync, Pure Memento Mode, BYOK Multi-Provider & Responsive UI Overhaul)
+* **Release Tag:** `v2.0.0`
+* **Status:** Zero compilation or lint errors (`npm run lint`), all 17 unit tests passing (`npx tsx src/lib/personaLogic.test.ts`), and production bundle builds cleanly (`npm run build`).
 
 ### Active Dependencies (`package.json`)
 * **Core Runtime Dependencies:**
@@ -30,8 +22,8 @@
   * `@vitejs/plugin-react`: `^6.1.1` (React 19 JSX / Fast Refresh plugin)
   * `dotenv`: `^17.2.3` (Environment configuration loader)
   * `express`: `^4.21.2` (HTTP gateway & API server)
-  * `firebase`: `^13.1.0` (Client-side Firebase Web SDK: Auth & modular identity)
-  * `firebase-admin`: `^14.5.1` (Server-side Firebase Admin SDK: Auth verification & Firestore quota)
+  * `firebase`: `^13.1.0` (Client-side Firebase Web SDK: Auth & Firestore client)
+  * `firebase-admin`: `^14.5.1` (Server-side Firebase Admin SDK: Auth verification & Firestore Admin)
   * `lucide-react`: `^0.546.0` (Icon library)
   * `motion`: `^12.23.24` (Motion / animation library)
   * `react`: `^19.0.1` (React 19 UI library)
@@ -51,7 +43,6 @@
   * `typescript`: `^7.0.2` (TypeScript compiler)
 
 ### Environment Variable Schema
-*(Secret values are strictly quarantined in `.env` and `firebase-service-account.json`. Only configuration keys are documented here.)*
 
 | Environment Variable Key | Scope | Purpose |
 | :--- | :--- | :--- |
@@ -67,7 +58,6 @@
 | `MAX_DEMO_MESSAGES` | Server (`server.ts`) | Maximum lifetime messages allowed per user before requiring BYOK (set to `50`) |
 | `PORT` | Server (`server.ts`) | Local HTTP listening port (defaults to `3000`) |
 | `NODE_ENV` | Server & Vite | Runtime environment (`development` vs `production`) |
-| `DISABLE_HMR` | Vite / Server | Set to `true` to disable HMR WebSockets in sandbox environments |
 
 ---
 
@@ -77,18 +67,16 @@
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
 │ BROWSER CLIENT (React 19 + Vite 8 PWA)                                                 │
 │                                                                                        │
-│  LocalStorage Keys:                                                                    │
-│   • memento_profiles_poc_v1      --> Array of Profile objects (Max 2: Personal + 1)   │
-│   • memento_active_profile_id    --> ID of currently active workspace (or null)       │
-│   • memento_memories             --> Array of MemoryItem records (isolated by personaId│
-│   • memento_settings             --> AppSettings (BYOK API key, model, global link)    │
-│   • memento_chat_<profileId>     --> ChatMessage array for the selected profile        │
-│   • memento_authenticated_user   --> Cached AppUser profile metadata                   │
+│  State & Persistence Architecture:                                                     │
+│   • isSyncingData: Loading gate on auth change preventing empty-fact flash after SSO    │
+│   • One-Time Migration: Automatically moves legacy localStorage items to Cloud Firestore│
+│   • Optimistic UI Updates: In-memory React state mirrors Firestore updates instantly   │
+│   • Pure Memento Mode: useConversationHistory defaults to false (zero ghost memories)  │
 │                                                                                        │
-│  Firebase Client Auth SDK:                                                             │
+│  Firebase Client Auth & Firestore SDK:                                                 │
 │   • signInWithPopup / signInWithRedirect via GoogleAuthProvider                        │
-│   • Email/Password sign-in, account creation, and password reset                      │
-│   • auth.currentUser.getIdToken() extraction for HTTP Authorization header             │
+│   • Real-time token exchange via getCurrentIdToken() (Authorization: Bearer <idToken>) │
+│   • Client Firestore SDK operations via src/lib/firestoreSync.ts                       │
 └───────────────────────────────────────────┬────────────────────────────────────────────┘
                                             │ HTTP / Server-Sent Events (SSE)
                                             │ Header: Authorization: Bearer <idToken>
@@ -97,203 +85,177 @@
 │ EXPRESS BACKEND (server.ts - Port 3000)                                                │
 │                                                                                        │
 │  Security & Guardrails:                                                                │
-│   • HTTP defensive headers (X-Frame-Options, nosniff, XSS protection)                  │
-│   • COOP deliberately omitted to allow Firebase Auth postMessage popup communication   │
-│   • In-memory sliding-window rate limiters (30 req/min for chat & fact extraction)     │
 │   • verifyAuthToken: Decodes Firebase ID Token via firebase-admin.auth().verifyIdToken │
+│   • Sliding-window rate limiters (30 req/min for chat & fact extraction)               │
+│   • COOP deliberately omitted to allow Firebase Auth postMessage popup communication   │
 │                                                                                        │
-│  Quota Guard:                                                                          │
-│   • Verifies users/{uid}.messageCount in Cloud Firestore                               │
-│   • Rejects requests with HTTP 429 when messageCount >= MAX_DEMO_MESSAGES (50)         │
-│   • Bypassed entirely when client supplies userApiKey (BYOK mode)                      │
-│   • Atomically increments messageCount via FieldValue.increment(1) upon completion     │
-│                                                                                        │
-│  Gemini Orchestration:                                                                 │
-│   • Context Assembly: buildContextPrompt() compiles isolated memories                  │
-│   • Streaming Engine: client.models.generateContentStream via SSE                      │
-│   • Fast Model Fallback: gemini-3.1-flash-lite -> gemini-3.5-flash-lite -> 3.8-flash    │
-│   • 7-second Promise.race timeout prevents model hangs                                 │
-│   • Background Fact Extractor (/api/extract-facts): 0-quota background inference       │
-│   • Live API WebSocket Gateway (/api/live): Audio/PCM streaming                        │
+│  Endpoints:                                                                            │
+│   • GET /api/status: Returns server health, messageCount, maxMessages (50)             │
+│   • POST /api/models: Live dynamic Gemini model discovery (generateContent filtered)   │
+│   • POST /api/chat: Pure Memento Mode streaming SSE; plain-text output directive       │
+│   • POST /api/extract-facts: Background extraction with superseding fact upserts       │
+│   • GET /api/sync & POST /api/sync: Admin SDK cloud synchronization fallbacks          │
+│   • WS /api/live: Real-time Gemini Live bidirectional audio WebSocket stream           │
 └─────────────────────┬──────────────────────────────────────────────────┬───────────────┘
                       │                                                  │
                       ▼                                                  ▼
 ┌───────────────────────────────────────────────┐      ┌─────────────────────────────────┐
-│ GOOGLE CLOUD FIRESTORE (memento-7d7c1)        │      │ GOOGLE GEMINI API               │
+│ GOOGLE CLOUD FIRESTORE (memento-7d7c1)        │      │ GENERATIVE AI PROVIDERS         │
 │                                               │      │                                 │
-│  users/{uid}:                                 │      │  • gemini-3.1-flash-lite (fast) │
-│   • messageCount: integer (atomic counter)    │      │  • gemini-3.5-flash-lite        │
-│   • lastActive: ISO string timestamp          │      │  • gemini-3.8-flash             │
-│   • email: user email string                  │      │  • gemini-3.8-live (WebSockets) │
-│                                               │      │  • JSON schema mode extraction  │
-│  Security Rules (firestore.rules):            │      └─────────────────────────────────┘
-│   • Read: isOwner(uid)                        │
-│   • Write: blocked for messageCount/adminRole │
-│   • Subcollections: profiles, memories, chats │
+│  users/{uid}/profiles/{profileId}:            │      │  • Google Gemini:               │
+│   • Profile doc: name, emoji, color, created  │      │    - gemini-1.5-flash           │
+│   • memories subcol: isolated profile facts   │      │    - gemini-2.5-flash           │
+│   • threads subcol: {threadId} message history│      │    - gemini-1.5-pro             │
+│  users/{uid}/global_memories/{memId}:         │      │    - Live Gemini model querying │
+│   • Cross-profile shared facts                │      │  • BYOK Multi-Provider Ready:   │
+│  users/{uid}:                                 │      │    - Claude (Anthropic)         │
+│   • messageCount (atomic counter, max 50)     │      │    - OpenAI GPT                 │
+│  Security Rules (firestore.rules):            │      │    - xAI Grok                   │
+│   • isOwner(uid) strictly controls all reads  │      │    - Moonshot Kimi              │
+│   • Clients blocked from mutating messageCount│      └─────────────────────────────────┘
 └───────────────────────────────────────────────┘
 ```
 
 ### Boundary Guarantees
-1. **Memory Isolation:** Facts recorded in Profile A (`personaId: "prof_default_personal"`) are never passed to the system prompt when Profile B is active. Memory filtering happens via `getMemoriesForPersona()`.
-2. **Quota Isolation:** Background fact extraction (`POST /api/extract-facts`) runs independently of chat streaming and **never** increments `users/{uid}.messageCount`.
-3. **Key Isolation:** BYOK keys provided by the user are stored strictly in client-side `localStorage`. When passed to `/api/chat` or `/api/extract-facts`, they exist in server memory only for the duration of the request and are never logged or stored.
-4. **Cloudflare Tunnel Bridging:** Built-in tunnel support via `tools/cloudflared.exe` forwards public HTTPS traffic to `localhost:3000`. `allowedHosts: true as const` in `vite.config.ts` prevents Vite 8 host header rejections.
+1. **Zero Ghost Memory (Pure Memento Mode):**
+   - By default (`useConversationHistory: false`), chat generation passes **only** the active profile's Memento facts inside `systemInstruction` along with the user's current prompt.
+   - Prior conversation turns are never fed into Gemini, guaranteeing that deleted facts or temporary constraints (e.g. "respond in under 50 words") never bleed into future turns.
+2. **Strict Profile Isolation (Zero Cross-Profile Leakage):**
+   - Global shared memory merging has been completely deprecated and removed from the active prompt pipeline and UI.
+   - Every profile context strictly partitions memories by `m.personaId === activeProfileId`.
+   - Prompt templates contain zero hardcoded example names (e.g., historical conflict resolution examples mentioning "Tom" were permanently eliminated), preventing hallucinations or identity confusion across profiles.
+3. **Strict BYOK Model Catalog Gating:**
+   - When no custom user API key is provided, the model selector is strictly locked to `Default (gemini-3.1-flash-lite)`.
+   - `POST /api/models` strictly requires the caller to provide their custom API key in the request body; the server never falls back to server-side `GEMINI_API_KEY` for model enumeration.
+   - The full Gemini model catalog unlocks only after a valid user API key is entered and verified.
+4. **Left-Hand Sticky Conversations Rail & Independent Scrolling:**
+   - The Conversations / Threads sidebar and `+ New Chat` button are located on the left side of `ChatWorkspace.tsx`.
+   - The left sidebar and the main message feed use independent `overflow-y-auto` scroll containers within a fixed viewport height (`h-[calc(100vh-3.5rem)]`), ensuring that `+ New Chat` and thread switching remain permanently pinned and accessible.
+5. **Fact Upserts & Deduplication:**
+   - `/api/extract-facts` compares newly extracted facts against existing profile memories.
+   - When a fact updates or supersedes an older attribute (e.g. name change or changed preference), `replacesContent` is set, updating the existing memory document in Firestore instead of creating conflicting duplicate records.
+6. **Natural Plain-Text Output:**
+   - Assistant prompts instruct the model to respond in clean, natural plain text without raw Markdown symbols (`###`, `**`, backticks).
+   - `stripMarkdown()` in `ChatWorkspace.tsx` cleans any stray syntax in assistant chat bubbles, while preserving complete formatted markdown and prompt envelopes inside `DevInspectorModal.tsx`.
+7. **BYOK Status & Key Isolation:**
+   - Header badge shows muted gray `API: Default (Demo)` when using the server demo key.
+   - Header badge shows green `BYOK: Active` **only** when the user provides their own API key.
+   - User keys are stored locally and sent as authorization overrides for inference; they are never persisted server-side.
 
 ---
 
-## 3. File-by-File Map & Key Functions
+## 3. File-by-File Map & Module Responsibilities
 
 ### Server Tier
-* **`server.ts`** (30,708 bytes)
-  * **Role:** Central HTTP server, security barrier, Firebase Admin verifier, and Gemini streaming engine.
-  * **Middlewares:**
-    * JSON body parsing bounded to 2MB (`express.json({ limit: '2mb' })`).
-    * Security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-XSS-Protection: 1; mode=block`). Note: `Cross-Origin-Opener-Policy` is omitted to allow Firebase Auth popups.
-    * `chatRateLimiter`: 30 requests/minute per client IP + token.
-    * `extractionRateLimiter`: 30 requests/minute per client IP + token.
-  * **Key Functions:**
-    * `createRateLimiter(options)`: Sliding-window in-memory rate limiter with 5-minute cleanup intervals.
-    * `sanitizeLogText(msg)`: Redacts API keys (`AIza...`) and secret query parameters from stdout/stderr.
-    * `verifyAuthToken(req)`: Validates `Authorization: Bearer <token>` via `adminAuth.verifyIdToken()` returning `{ uid, email }`.
-    * `recordMessageSuccess(authUser)`: Atomically increments Firestore `users/{uid}.messageCount` by 1.
-    * `startServer()`: Initializes Vite in middleware mode during development, or serves static files from `dist/` in production.
-  * **API Routes:**
-    * `GET /api/status`: Returns server health, active Gemini model name, Firestore availability, and `maxDemoMessages`.
-    * `GET /api/user-quota`: Reads `users/{uid}` in Firestore, returning `{ messageCount, maxMessages, remaining, limitReached }`.
-    * `POST /api/chat`: Validates auth and quota, constructs prompt with isolated memories, executes candidate model fallback race (7s), and streams SSE chunks (`data: {"chunk": "..."}`).
-    * `POST /api/extract-facts`: Asynchronously runs lightweight Gemini inference with a structured JSON schema to extract user preferences, tech stack, constraints, and facts without deducting demo quota. Falls back to `extractFactsHeuristic()`.
-    * `WS /api/live`: WebSocket upgrade handler bridging real-time bidirectional PCM audio/text with Gemini Live API (`gemini-3.8-live`).
+* **`server.ts`**
+  * HTTP server, Firebase Admin verification, rate limiting, and Gemini LLM gateway.
+  * `GET /api/status`: Hydrates initial user message quota directly from Firestore `users/{uid}.messageCount` (default `maxMessages: 50`).
+  * `POST /api/models`: Dynamic model enumeration. Requires `apiKey` in request body; returns strictly locked default model `Default (gemini-3.1-flash-lite)` if empty, preventing unauthorized model discovery. Returns clean metadata placeholders for `claude`, `gpt`, `grok`, and `kimi`.
+  * `POST /api/chat`: Pure Memento Mode streaming SSE; uses only current prompt and active profile Memento facts when `useConversationHistory: false`.
+  * `POST /api/extract-facts`: Extracts new facts and tags superseding replacements with `replacesContent`.
+  * `POST /api/sync` and `GET /api/sync`: Admin SDK cloud sync endpoints.
 
-### Client Core & State
-* **`src/main.tsx`**
-  * Mounts the React application into `#root`.
-* **`src/App.tsx`**
-  * Root UI container. Subscribes to Firebase `onAuthStateChanged()`.
-  * Manages gated views: shows `<Login />` if unauthenticated; shows `<ProfileDashboard />` if `activeProfileId === null`; shows `<ChatWorkspace />` if a profile is active.
-  * Manages global modals: `<MemoryDrawer />`, `<BYOKModal />`, and `<Login />` switch-account modal.
-  * Shows sticky offline warning banner via `useOnlineStatus()`.
-* **`src/types/index.ts`**
-  * Defines core TypeScript interfaces:
-    * `PersonaAccent`: `'cyan' | 'purple' | 'emerald' | 'amber'`
-    * `MemoryCategory`: `'stack' | 'project' | 'preference' | 'constraint' | 'fact' | 'instruction'`
-    * `MemoryItem`: Schema for memories (`id`, `personaId`, `category`, `content`, `isPinned`, `createdAt`, `updatedAt`, `tags`)
-    * `Persona`: Persona execution template (`id`, `name`, `title`, `emoji`, `accent`, `badgeLabel`, `description`, `mockFact`, `systemPrompt`, `suggestedPrompts`)
-    * `Profile`: User workspace profile (`id`, `name`, `emoji`, `createdAt`, `description`, `color`)
-    * `POC_MAX_PROFILES`: Hard constant set to `2`
-    * `ExtractedFact`: Schema for facts returned by extraction (`content`, `category`, `tags`)
-    * `ChatMessage`: Chat feed item including `appliedMemories`, `modelUsed`, and `generationDetails`
-    * `AppSettings`: Settings schema (`geminiApiKey`, `model`, `linkGlobalMemory`, `activePersonaId`)
-* **`src/lib/firebaseConfig.ts`**
-  * Initializes Firebase Web SDK with environment configuration.
-  * Exports auth helpers: `signInWithPopup`, `signInWithRedirect`, `getRedirectResult`, `signInWithEmailAndPassword`, `createUserWithEmailAndPassword`, `sendPasswordResetEmail`, `signOut`, `onAuthStateChanged`.
-  * `getCurrentIdToken()`: Resolves fresh Firebase ID token for HTTP requests.
-  * `getStoredMockUser()` / `setStoredMockUser()`: Persists local session state to `localStorage.getItem('memento_authenticated_user')`.
-  * `fetchUserQuota()`: Calls `GET /api/user-quota` with bearer token.
-* **`src/lib/personaLogic.ts`**
-  * Cognitive core and pure logic module:
-    * `profileToPersona(profile)`: Dynamically generates a `Persona` object from a user `Profile`.
-    * `INITIAL_PERSONAS`: Built-in starter personas (`work_code`, `daily_life`, `creative_writing`).
-    * `INITIAL_MEMORIES`: Pre-configured mock memories showcasing isolation.
-    * `getMemoriesForPersona(allMemories, activePersonaId, linkGlobal)`: Filters memories strictly by `personaId === activePersonaId` (plus `personaId === 'global'` if enabled).
-    * `buildContextPrompt(persona, activeMemories, linkGlobal)`: Synthesizes system instructions with bracketed category tags under `=== ISOLATED CONTEXT MEMORIES ===`.
-    * `sanitizeText(str)`: Defensive XSS sanitizer removing script tags, HTML markup, and `javascript:` URIs.
-    * `validateAndParseMemoryJson(rawJson)`: Validates memory imports with 1MB size limit, prototype pollution rejection (`__proto__`, `constructor`), and 300-item ceiling.
-    * `generateSimulatedResponse(persona, userMessage, activeMemories)`: Deterministic markdown generator for offline/unauthenticated simulation.
-    * `extractFactsHeuristic(userMessage, existingMemories)`: Client-side regex engine capturing tech stacks, preferences, constraints, projects, and instructions with deduplication.
-* **`src/lib/personaLogic.test.ts`**
-  * Automated test suite executed via `npx tsx src/lib/personaLogic.test.ts`. Verifies isolation, sanitization, prototype defense, and heuristic extraction.
+### Cloud Firestore Sync Engine
+* **`src/lib/firestoreSync.ts`**
+  * Manages two-way Firestore synchronization:
+    * `hydrateUserFirestoreData(uid)`: Hydrates profiles, profile memories, and threads.
+    * `migrateLegacyDataToFirestore(uid)`: Performs one-time migration of legacy `localStorage` data on initial login.
+    * `saveProfileDoc(uid, profile)` & `deleteProfileDoc(uid, profileId)`: Profile lifecycle.
+    * `saveMemoryDoc(uid, memory)` & `deleteMemoryDoc(uid, memory)`: Profile memory persistence.
+    * `saveThreadDoc(uid, profileId, messages, threadId, title)` & `deleteThreadDoc(uid, profileId, threadId)`: Multi-thread conversation persistence.
+    * `fetchCloudMemories(uid, profileIds)`: Dedicated cloud memory re-fetch without ever clearing or deleting records.
 
-### Custom React Hooks
+### Client State & Logic
 * **`src/hooks/usePersonaManager.ts`**
-  * Master state orchestration hook:
-    * Manages `profiles`, auto-provisioning `DEFAULT_INITIAL_PROFILE` (`"Personal"`).
-    * Enforces `POC_MAX_PROFILES = 2`.
-    * Manages `memories`, `settings`, `conversations`, `isSending`, `streamingText`, and modal visibility flags.
-    * Implements `sendMessage()`: pushes user message, reads isolated memories, executes SSE streaming via `sendChatMessage()`, updates quota, and kicks off background fact extraction.
-    * Implements background learning: dispatches `extractFactsFromChat()`, updates memories state with `auto-learned` tags, and triggers `autoLearnedNotice` toast.
-    * Manages JSON import/export, profile CRUD, inline renaming, and memory CRUD.
-* **`src/hooks/useOnlineStatus.ts`**
-  * Tracks network connectivity using `window.addEventListener('online' | 'offline')`.
-* **`src/hooks/usePWAInstall.ts`**
-  * Captures browser `beforeinstallprompt` event and exposes `install()` trigger.
-
-### Utility & Network
-* **`src/utils/gemini.ts`**
-  * `sendChatMessage(options)`: Posts to `/api/chat` with bearer token, decodes SSE chunks via `TextDecoder` and `ReadableStreamDefaultReader`, pushes tokens to `onStreamChunk`, and resolves full response with `systemInstruction` and `modelUsed`.
-  * `extractFactsFromChat(options)`: Posts to `/api/extract-facts` with bearer token, returning array of `ExtractedFact` objects.
-  * `createLiveApiSession(callbacks)`: Initiates WebSocket connection to `/api/live` for real-time Gemini Live audio streaming.
-  * `validateGeminiApiKey(apiKey)`: Pings `/api/status` to check server-side Gemini key validity.
+  * Master React hook orchestrating client state:
+    * `isSyncingData`: Auth loading gate to prevent empty-fact flashes after SSO redirects.
+    * Strict Profile Isolation: `activePersonaMemories` filtered strictly by `m.personaId === activeProfileId`.
+    * Thread management: `threads`, `activeThreadId`, `selectThread`, `createThread`, `deleteThread`.
+    * Cloud refresh: `refreshMemoriesFromCloud()` reloads memories from Firestore safely.
+    * Fact upserts: Replaces conflicting memory items when `replacesContent` is returned.
+    * Model locking: `availableModels` locked to `Default (gemini-3.1-flash-lite)` until user enters custom BYOK key.
+* **`src/lib/personaLogic.ts`**
+  * Pure functional memory engine:
+    * `getMemoriesForPersona()`: Pure 1-to-1 isolation filtering strictly on `m.personaId === activePersonaId`.
+    * `buildContextPrompt()`: Formats memories under `=== ISOLATED CONTEXT MEMORIES FOR PROFILE ===` with zero global memory overlap and zero prompt examples causing name confusion. Enforces natural plain-text output directive.
+    * `validateAndParseMemoryJson()`: Reassigns imported items to `activeProfileId` and generates fresh unique IDs so imports display immediately.
+    * `stripMarkdown(text)`: Cleans headers, bold/italics, backticks, and blockquotes for clean chat bubble display.
+    * `sanitizeText(str)`: Defensive XSS sanitizer.
 
 ### UI Components
 * **`src/components/Header.tsx`**
-  * Sticky top bar displaying brand, active profile badge, `Switch Profile` button, Firestore demo quota pill (`Demo: X/50`), BYOK modal trigger, PWA `Install App` button, Help dialog trigger (`?` with pulse indicator), Settings gear (`⚙️`), and user avatar/sign-out.
-* **`src/components/Login.tsx`**
-  * Modern light-mode login screen. Features Google Sign-In with popup, redirect fallback (`signInWithRedirect`), Email/Password sign-in/sign-up tabs, and password reset dialog. Displays actionable error guidance for unauthorized domain configuration.
-* **`src/components/ProfileDashboard.tsx`**
-  * Netflix-style profile selection grid. Shows profile emoji, memory count, inline rename input (✎), and delete confirmation. Provides an `Add Profile` card capped at 2 profiles.
-* **`src/components/ChatWorkspace.tsx`**
-  * Main conversation pane. Displays chat bubbles, suggested prompt pills, live streaming cursor, collapsible `▸ Used X memories` recall trays, and `View Generation Code` buttons. Contains slide-out Context Drawer and floating auto-learned memory toast.
-* **`src/components/MemoryDrawer.tsx`**
-  * Comprehensive Memory Bank management drawer. Provides full-text search, category filter chips (`stack`, `project`, `preference`, `constraint`, `fact`, `instruction`), manual memory creation form, pin/unpin toggles, delete action, JSON export, and JSON import file picker.
+  * Fully responsive on mobile portrait (`< 640px`): logo, active profile pill, quota pill (`Demo: X/50`), and compact mobile menu trigger (`☰`).
+  * Secondary actions (`Switch Profile`, `BYOK Status`, `Install App`, `Settings`, `Sign Out`) fold cleanly into mobile drawer.
+  * BYOK badge: Muted neutral pill `API: Default (Demo)` when using server key; green `BYOK: Active` badge only when custom key is present.
+  * All interactive touch targets meet `44px` minimum.
 * **`src/components/BYOKModal.tsx`**
-  * Client settings modal allowing users to enter a personal Gemini API key to bypass demo quota limits, select target model, and test connection validity.
-* **`src/components/DevInspectorModal.tsx`**
-  * 4-tab developer inspection modal:
-    1. **Code:** Server-side Node.js + `@google/genai` TypeScript snippet.
-    2. **Prompt:** Raw synthesized system instruction with isolated memory boundaries.
-    3. **Extractor:** Fact extraction prompt and JSON schema definition.
-    4. **Raw JSON:** Complete structured message payload with 1-click copy.
+  * Multi-provider selector tabs (`Gemini` active; `Claude`, `GPT`, `Grok`, `Kimi` wiring-ready).
+  * Strict Model Gating: Model dropdown is disabled/locked to default until a valid user API key is entered. Automatically fetches full live Gemini model list once key is provided.
+  * 44px minimum touch targets.
+* **`src/components/ChatWorkspace.tsx`**
+  * Sticky Left-Hand **Conversations** sidebar: Pinned `+ New Chat` button and thread list with independent scrolling (`overflow-y-auto`) inside `h-[calc(100vh-3.5rem)]`.
+  * Plain-text message bubbles: Uses `stripMarkdown()` on assistant responses. Full markdown and prompt context remain available in `DevInspectorModal`.
+  * Stacked FIFO memory notification toasts: New facts queue into a vertical stack with 5-second auto-dismiss and manual `✕` close.
+  * Dynamic starter prompts: Synthesizes starter prompt chips from active profile facts, hidden once the thread has messages.
+  * Horizontally scrollable prompt chips with mobile padding and 44px touch targets.
+* **`src/components/ProfileDashboard.tsx`**
+  * Inline rename button (`✏️`) enabled on the default profile (`prof_default_personal`) as well as secondary profiles.
+  * Action buttons visible on mobile touch devices (`opacity-100 sm:opacity-0 sm:group-hover:opacity-100`).
+  * 44px minimum touch targets on all buttons.
+* **`src/components/MemoryDrawer.tsx`**
+  * Displays isolated profile facts with category tags, pinning, and deletion.
+  * Global memory toggle and badges completely removed to preserve pure profile isolation.
+  * Refresh icon (`↻`) next to `Import JSON` wired strictly to `onRefreshCloud()` (`refreshMemoriesFromCloud()`) to safely reload cloud memories without clearing anything.
+  * 44px minimum touch targets on all action buttons.
 
 ---
 
-## 4. Memory Engine & Prompt Pipeline
+## 4. Firestore Data Schema & Hierarchy
 
-### Fact Schema (`MemoryItem`)
-```typescript
-export interface MemoryItem {
-  id: string;               // e.g. "mem_1731738291000_a1b2"
-  personaId: string;        // Profile ID (e.g. "prof_default_personal") or "global"
-  category: MemoryCategory; // 'stack' | 'project' | 'preference' | 'constraint' | 'fact' | 'instruction'
-  content: string;          // Sanitized fact string (max 1,000 characters)
-  isPinned?: boolean;       // Pinned to top of Memory Drawer
-  createdAt: string;        // ISO 8601 timestamp
-  updatedAt?: string;       // ISO 8601 timestamp (optional)
-  tags?: string[];          // Categorization tags (e.g. ['auto-learned', 'frontend'])
-}
 ```
-
-### Prompt Construction Pipeline (`buildContextPrompt`)
-When a message is sent, `buildContextPrompt()` produces the following structured system context envelope:
-
-```text
-You are Memento operating in "Work & Code" profile mode. Always adhere strictly to the user's isolated profile memories. Answer naturally in clean, formatted Markdown.
-
-=== ISOLATED CONTEXT MEMORIES FOR PERSONA: [WORK & CODE] ===
-1. [STACK] React 19, TypeScript, and Tailwind CSS v4.
-2. [PREFERENCE] Prefers concise, clean code snippets without corporate preamble.
-3. [CONSTRAINT] Never suggest Class components or legacy var syntax. Always use functional React.
-=== END CONTEXT MEMORIES ===
-
-=== LINKED GLOBAL MEMORIES (CROSS-PERSONA CONTEXT) ===
-1. [GLOBAL FACT] User is based in Pacific Time (PST).
-=== END CONTEXT MEMORIES ===
-
-Strictly adhere to the constraints and facts above in your response, but do NOT echo or paste the raw memory list into your response. Answer naturally in clean, formatted Markdown.
+users/{uid}
+├── messageCount: number (lifetime demo quota usage, max 50)
+├── lastActive: string (ISO timestamp)
+├── email: string
+│
+├── profiles/{profileId}
+│   ├── id: string (e.g. "prof_default_personal")
+│   ├── name: string (e.g. "Personal", "Work")
+│   ├── emoji: string (e.g. "👤", "💻")
+│   ├── description: string
+│   ├── color: string
+│   │
+│   ├── memories/{memoryId}
+│   │   ├── id: string
+│   │   ├── personaId: string (matches profileId)
+│   │   ├── category: 'stack' | 'project' | 'preference' | 'constraint' | 'fact' | 'instruction'
+│   │   ├── content: string
+│   │   ├── isPinned: boolean
+│   │   ├── tags: string[]
+│   │   ├── createdAt: string (ISO timestamp)
+│   │   └── updatedAt?: string (ISO timestamp)
+│   │
+│   └── threads/{threadId}
+│       ├── id: string (e.g. "main", "thread_1731738291000")
+│       ├── profileId: string
+│       ├── title: string (e.g. "Main Chat", "Architecture Review")
+│       ├── createdAt: string
+│       └── messages: Array<ChatMessage>
+│
+└── global_memories/{memoryId}
+    ├── id: string
+    ├── personaId: "global"
+    ├── category: MemoryCategory
+    ├── content: string
+    ├── isPinned: boolean
+    ├── tags: string[]
+    └── createdAt: string
 ```
-
-### Fact Extraction Workflow (Option B)
-1. **Trigger:** Upon completion of an assistant response stream, `usePersonaManager` asynchronously invokes `extractFactsFromChat()`.
-2. **Execution:** Dispatched to `/api/extract-facts`. If an API key is available, Gemini runs with `responseMimeType: 'application/json'` and `temperature: 0.1` against strict extraction rules.
-3. **Fail-Safe:** If the API times out (>5s) or fails, `extractFactsHeuristic()` performs synchronous client-side regex matching.
-4. **Deduplication:** Extracted items are checked against existing profile memories (case-insensitive substring and exact matches).
-5. **Persistence:** New facts are prepended to `memories` state with the `auto-learned` tag and saved to `localStorage`.
-6. **Notification:** A floating toast (`"Auto-Learned Memory (+N)"`) allows immediate review in the Memory Bank drawer.
 
 ---
 
-## 5. Security Rules & Quota Guardrails
+## 5. Security Rules (`firestore.rules`)
 
-### Firestore Security Rules (`firestore.rules`)
 ```javascript
 rules_version = '2';
 service cloud.firestore {
@@ -305,12 +267,11 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
     function isValidPayload() {
-      return request.resource.size() < 64 * 1024; // 64KB ceiling
+      return request.resource.size() < 64 * 1024;
     }
 
     match /users/{userId} {
       allow read: if isOwner(userId);
-      // Client cannot mutate messageCount or adminRole
       allow create: if isOwner(userId) && isValidPayload() && 
         (!request.resource.data.keys().hasAny(['messageCount', 'adminRole']));
       allow update: if isOwner(userId) && isValidPayload() && 
@@ -319,7 +280,20 @@ service cloud.firestore {
 
       match /profiles/{profileId} {
         allow read, write: if isOwner(userId) && isValidPayload();
+
+        match /memories/{memoryId} {
+          allow read, write: if isOwner(userId) && isValidPayload();
+        }
+
+        match /threads/{threadId} {
+          allow read, write: if isOwner(userId) && isValidPayload();
+        }
       }
+
+      match /global_memories/{memoryId} {
+        allow read, write: if isOwner(userId) && isValidPayload();
+      }
+
       match /memories/{memoryId} {
         allow read, write: if isOwner(userId) && isValidPayload();
       }
@@ -335,51 +309,50 @@ service cloud.firestore {
 }
 ```
 
-### Server Token Verification & Quota Enforcement
-* **Authentication Gate:** Requests to `/api/chat` require a valid Firebase ID token unless a client BYOK key is supplied.
-* **Quota Guard:** Authenticated users without BYOK are restricted to `MAX_DEMO_MESSAGES` (50). The count is tracked centrally in Firestore (`users/{uid}.messageCount`).
-* **Atomic Increment:** The message count increments only upon successful stream delivery using Firestore's `FieldValue.increment(1)`.
-* **Rate Limiting:** Both `/api/chat` and `/api/extract-facts` enforce a strict 30 requests/minute limit via an in-memory sliding window keyed by client IP and token signature.
-* **Payload Sanitation:** Inputs to `/api/chat` are bounded to 8,000 characters; inputs to `/api/extract-facts` are bounded to 4,000 characters.
+---
+
+## 6. Resolved in Alpha Overhaul (Parts 1 & 2)
+
+All 8 known alpha issues identified in previous baselines have been fully addressed and verified:
+
+1. **Cross-Device Firestore Data Synchronization (Resolved):**
+   * Implemented two-way Firestore synchronization for profiles, profile memories, global memories, and conversation threads in `firestoreSync.ts` and `usePersonaManager.ts`. Added `isSyncingData` loading gate to prevent empty-fact flashes after SSO redirects.
+2. **BYOK Model Discovery & Badge Alignment (Resolved):**
+   * Neutral muted pill labeled `API: Default (Demo)` displays when using server key; green `BYOK: Active` badge displays only when custom user key is active. Added `POST /api/models` endpoint for live Gemini model querying.
+3. **Pure Memento Mode & Zero Ghost Memory (Resolved):**
+   * Defaulted `useConversationHistory: false`, sending only active profile Memento facts in `systemInstruction` along with the user's current prompt to eliminate ghost memory.
+4. **Multi-Thread / Split Conversations per Profile (Resolved):**
+   * Added collapsible right-hand Conversations panel allowing users to start (`+ New Chat`), switch, and delete conversation threads within a single profile.
+5. **Mobile Portrait Layout & Header Density (Resolved):**
+   * Fixed horizontal clipping on screens `< 640px`. Mobile header keeps logo, active profile pill, quota pill, and hamburger menu (`☰`), folding secondary controls into a slide-out drawer. All buttons satisfy 44px min touch targets.
+6. **JSON Memory Import Scoping (Resolved):**
+   * `validateAndParseMemoryJson()` reassigns imported items to `activeProfileId` and generates fresh unique IDs so imported memories display immediately in the target workspace.
+7. **Quota Synchronization (Resolved):**
+   * Unified quota fallback to `50/50`. `GET /api/status` returns accurate Firestore `messageCount` on login/mount so `8/50` or `18/50` renders immediately.
+8. **Safe Cloud Refresh vs Reset (Resolved):**
+   * Refresh icon (`↻`) in `MemoryDrawer.tsx` wired strictly to `refreshMemoriesFromCloud()` to reload Firestore memories without clearing or resetting state.
 
 ---
 
-## 6. Known Alpha Bugs & Next Refactor Queue
+## 7. Targeted Architectural Fixes (Post-Alpha Overhaul)
 
-The following items are identified and queued for the upcoming Alpha upgrade:
+Four critical post-alpha architectural refinements were completed and verified:
 
-1. **Cross-Device Firestore Data Synchronization:**
-   * *Current State:* Profiles, memories, and chat conversations reside exclusively in browser `localStorage`.
-   * *Problem:* Logging in on another device or browser results in an empty profile slate, even though Firestore security rules already support `/profiles`, `/memories`, and `/chats` subcollections.
-   * *Action Item:* Implement two-way Firestore synchronization for profiles, memories, and chat messages with offline-first caching.
-
-2. **BYOK Model Discovery & Badge Alignment:**
-   * *Current State:* `BYOKModal.tsx` offers `gemini-1.5-flash`, `gemini-2.5-flash`, and `gemini-1.5-pro`, while `server.ts` prioritizes `gemini-3.1-flash-lite`, `gemini-3.5-flash-lite`, and `gemini-3.8-flash`. Furthermore, the header badge shows `"Sandbox"` when the user hasn't entered a personal key, even if the server-side API key is active.
-   * *Action Item:* Synchronize client model options with server model candidates, update badge semantics to distinguish between `"Server Demo Key"` and `"User BYOK Key"`.
-
-3. **Pure Memento Stateless Simulation Engine:**
-   * *Current State:* `generateSimulatedResponse()` relies on a switch statement with hardcoded IDs (`work_code`, `daily_life`, `creative_writing`). Custom profiles created by the user receive generic fallback responses.
-   * *Action Item:* Make simulated responses dynamically contextual to any user-created profile name and active memory facts.
-
-4. **Multi-Thread / Split Conversations per Profile:**
-   * *Current State:* Each profile has a single chat stream keyed by `memento_chat_<profileId>`.
-   * *Problem:* Users cannot start a new topic or thread without clearing their entire conversation history.
-   * *Action Item:* Add conversation thread management within each profile workspace.
-
-5. **Mobile Portrait Layout & Header Density:**
-   * *Current State:* The desktop header packs the profile badge, quota counter, BYOK button, Install button, Help button, Settings gear, and user avatar horizontally.
-   * *Problem:* On narrow mobile screens (<380px width), buttons overlap or clip.
-   * *Action Item:* Implement an adaptive mobile header that folds secondary actions into a hamburger or overflow menu.
-
-6. **JSON Memory Import `personaId` Reassignment:**
-   * *Current State:* In `usePersonaManager.ts` (`importMemoriesJson`), imported items unconditionally have their `personaId` overwritten with `activeProfileId || item.personaId`.
-   * *Problem:* Importing a memory backup containing cross-profile or `global` memories forcibly reassigns all records to the currently active profile ID.
-   * *Action Item:* Preserve `global` persona IDs or prompt the user whether to scope imported items to the current profile vs. global context.
-
-7. **Quota Fallback & Refresh State Desynchronization:**
-   * *Current State:* `fetchUserQuota()` in `firebaseConfig.ts` falls back to `maxMessages: 10, remaining: 10` on network hiccups instead of 50. During rapid page reloads, the quota badge can briefly flicker between 10 and 50.
-   * *Action Item:* Unify quota constants across client and server to prevent UI flicker.
-
-8. **Global Memory Tagging UI:**
-   * *Current State:* The Memory Drawer has a `"Link Global Memory"` toggle, but no UI controls exist to create or edit a memory with `personaId: "global"`. All newly added memories are assigned to `activePersona.id`.
-   * *Action Item:* Add a `"Make Global (Cross-Profile)"` checkbox in the Add Memory form.
+1. **Strict BYOK Model Gating (`server.ts`, `BYOKModal.tsx`, `usePersonaManager.ts`):**
+   * Default state strictly locks model selection to `Default (gemini-3.1-flash-lite)` as read-only.
+   * `POST /api/models` strictly requires a user-supplied `apiKey` in the request body; server-side keys are never used to enumerate models for unauthenticated/non-BYOK users.
+   * Full Gemini model catalog is dynamically unlocked and populated only after the user provides their custom API key.
+2. **Left-Hand Sticky Conversations Rail (`ChatWorkspace.tsx`):**
+   * Moved the Conversations sidebar and `+ New Chat` button to the left side.
+   * Both the left rail and the chat feed feature independent `overflow-y-auto` scrolling within `h-[calc(100vh-3.5rem)]`, ensuring `+ New Chat` remains pinned at all times regardless of message history depth.
+3. **Pure Profile Isolation & Elimination of Hallucinated Context (`personaLogic.ts`, `server.ts`, `usePersonaManager.ts`):**
+   * Guaranteed 100% strict profile isolation: all memory reads, drawer cards, and prompt injections filter strictly by `m.personaId === activeProfileId`.
+   * Purged prompt directives containing example names (e.g. "Tom" and "George") which previously leaked into LLM inference, completely resolving the issue where "Tom" was referenced in a "David" profile.
+4. **Removal of Global Shared Memory from UI & Pipeline (`MemoryDrawer.tsx`, `personaLogic.ts`, `usePersonaManager.ts`, `App.tsx`):**
+   * Removed the `Link Global Memory` switch and `[GLOBAL]` tags from `MemoryDrawer.tsx`.
+   * Drawer footer now displays strictly `{count} profile facts`.
+   * Memory pipeline operates solely on pure, isolated profile partitions.
+5. **Reclaimed Horizontal Whitespace & Sub-Header Grouping (`ChatWorkspace.tsx`):**
+   * Replaced constricting `max-w-2xl` / `max-w-3xl` limits with `w-full max-w-6xl mx-auto px-4 sm:px-8` across the chat messages feed, dynamic starter prompts, and bottom-pinned input bar.
+   * Scaled assistant and streaming bubbles up to `max-w-[95%] sm:max-w-5xl` for clean presentation of code blocks and technical responses without artificial line wrapping.
+   * Grouped `Chats (X)` and `+ New Chat` side-by-side on the left in the sub-header bar (`flex items-center gap-2`), followed by a subtle vertical divider and active profile/thread breadcrumbs.

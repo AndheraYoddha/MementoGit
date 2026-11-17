@@ -36,7 +36,7 @@ export function profileToPersona(profile: Profile): Persona {
     badgeLabel: profile.name,
     description: profile.description || `Isolated memory workspace for ${profile.name}.`,
     mockFact: `Isolated context for ${profile.name}`,
-    systemPrompt: `You are Memento operating in "${profile.name}" profile mode. Always adhere strictly to the user's isolated profile memories. Answer naturally in clean, formatted Markdown.`,
+    systemPrompt: `You are Memento operating in "${profile.name}" profile mode. Always adhere strictly to the user's isolated profile memories. Answer naturally in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks).`,
     suggestedPrompts: [
       `What are my active memories for ${profile.name}?`,
       `Help me brainstorm ideas for this profile`,
@@ -184,63 +184,39 @@ export const INITIAL_MEMORIES: MemoryItem[] = [
     content: 'Tone & Style: Gritty neo-noir cyberpunk meets grounded speculative realism. Avoid cheesy techno-babble.',
     createdAt: '2026-10-20T18:45:00.000Z',
     tags: ['tone']
-  },
-
-  // Global Memories (Shared when 'Link Global Memory' is active)
-  {
-    id: 'mem_global_1',
-    personaId: 'global',
-    category: 'fact',
-    content: 'User Identifier: Alex, Builder & Product Architect based in Pacific Time (PST).',
-    isPinned: true,
-    createdAt: '2026-10-10T12:00:00.000Z',
-    tags: ['identity', 'global']
-  },
-  {
-    id: 'mem_global_2',
-    personaId: 'global',
-    category: 'preference',
-    content: 'Universal Communication: Be direct, skip polite pleasantries, focus on high-density insights.',
-    isPinned: true,
-    createdAt: '2026-10-11T12:00:00.000Z',
-    tags: ['communication', 'global']
   }
 ];
 
 export const INITIAL_SETTINGS: AppSettings = {
+  provider: 'gemini',
+  apiKey: '',
   geminiApiKey: '',
-  model: 'gemini-1.5-flash',
-  linkGlobalMemory: true,
-  activePersonaId: 'work_code'
+  model: 'gemini-3.1-flash-lite',
+  linkGlobalMemory: false,
+  activePersonaId: 'work_code',
+  useConversationHistory: false
 };
 
 /**
  * Filters memories strictly isolated to the active persona / profile ID.
  * 
  * CORE MEMORY ISOLATION GUARANTEE:
- * - Only items where `m.personaId === activePersonaId` are returned.
- * - When `linkGlobal` is explicitly true, records tagged with `m.personaId === 'global'`
- *   (e.g., universal communication style) are also included.
- * - Under no circumstances can a memory with personaId 'personal' be returned when
- *   activePersonaId is 'work', preventing cross-profile leakage.
+ * - Pure strict profile isolation: ONLY items where `m.personaId === activePersonaId` are returned.
+ * - Cross-profile or global memory leakage is strictly prevented.
  */
 export function getMemoriesForPersona(
   allMemories: MemoryItem[],
   activePersonaId: string,
-  linkGlobal: boolean = false
+  _linkGlobal: boolean = false
 ): MemoryItem[] {
-  return allMemories.filter((m) => {
-    if (m.personaId === activePersonaId) return true;
-    if (linkGlobal && m.personaId === 'global') return true;
-    return false;
-  });
+  return allMemories.filter((m) => m.personaId === activePersonaId);
 }
 
 /**
  * Builds the comprehensive Context & System Prompt injected into the Gemini API or simulated engine.
  * 
  * ARCHITECTURAL DESIGN:
- * 1. Persona Base System Prompt: Instills the persona role (e.g. Senior Software Engineer vs Life Coach).
+ * 1. Persona Base System Prompt: Instills the persona role.
  * 2. Strict Profile Partitioning: Explicitly formats memories under `=== ISOLATED CONTEXT MEMORIES ===`.
  * 3. Categorization Tags: Each memory is prepended with its bracketed category (e.g. `[STACK]`, `[PREFERENCE]`,
  *    `[CONSTRAINT]`, `[PROJECT]`, `[FACT]`, `[INSTRUCTION]`) so the LLM grasps the semantic weight of each item.
@@ -250,31 +226,23 @@ export function getMemoriesForPersona(
 export function buildContextPrompt(
   persona: Persona,
   activeMemories: MemoryItem[],
-  linkGlobal: boolean
+  _linkGlobal?: boolean
 ): string {
   const personaSpecific = activeMemories.filter((m) => m.personaId === persona.id);
-  const globalMems = activeMemories.filter((m) => m.personaId === 'global');
 
   let prompt = `${persona.systemPrompt}\n\n`;
-  prompt += `=== ISOLATED CONTEXT MEMORIES FOR PERSONA: [${persona.name.toUpperCase()}] ===\n`;
+  prompt += `=== ISOLATED CONTEXT MEMORIES FOR PROFILE: [${persona.name.toUpperCase()}] ===\n`;
 
   if (personaSpecific.length === 0) {
-    prompt += `(No persona-specific memories recorded yet)\n`;
+    prompt += `(No profile-specific memories recorded yet)\n`;
   } else {
     personaSpecific.forEach((mem, idx) => {
       prompt += `${idx + 1}. [${mem.category.toUpperCase()}] ${mem.content}\n`;
     });
   }
 
-  if (linkGlobal && globalMems.length > 0) {
-    prompt += `\n=== LINKED GLOBAL MEMORIES (CROSS-PERSONA CONTEXT) ===\n`;
-    globalMems.forEach((mem, idx) => {
-      prompt += `${idx + 1}. [GLOBAL ${mem.category.toUpperCase()}] ${mem.content}\n`;
-    });
-  }
-
   prompt += `\n=== END CONTEXT MEMORIES ===\n`;
-  prompt += `Strictly adhere to the constraints and facts above in your response, but do NOT echo or paste the raw memory list into your response. Answer naturally in clean, formatted Markdown.`;
+  prompt += `Strictly adhere to the constraints and facts above in your response, but do NOT echo or paste the raw memory list into your response. Respond in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks).`;
 
   return prompt;
 }
@@ -293,6 +261,33 @@ export function sanitizeText(str: string): string {
 }
 
 /**
+ * Strips raw Markdown syntax (headers, asterisks, backticks, blockquotes)
+ * from assistant chat bubbles for clean, natural plain-text output.
+ */
+export function stripMarkdown(text: string): string {
+  if (!text) return '';
+  return text
+    // Replace code fence blocks with their inner code
+    .replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, '$1')
+    // Remove inline backticks
+    .replace(/`([^`]+)`/g, '$1')
+    // Remove headings: # Header, ## Header, ### Header
+    .replace(/^#{1,6}\s+/gm, '')
+    // Remove bold/italics
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/_([^_]+)_/g, '$1')
+    // Remove blockquote arrows > (at start of line or following newline)
+    .replace(/^>\s*/gm, '')
+    // Convert markdown bullets into clean unicode bullet points
+    .replace(/^[\*\-]\s+/gm, '• ')
+    // Remove strikethrough
+    .replace(/~~([^~]+)~~/g, '$1')
+    .trim();
+}
+
+/**
  * Validates, normalizes, and sanitizes imported memory JSON payloads with strict security bounds:
  * 
  * DEFENSE-IN-DEPTH CONTROLS:
@@ -306,7 +301,10 @@ export function sanitizeText(str: string): string {
  * 7. Category Allowlist: Enforces category schema (`stack`, `project`, `preference`, `constraint`, `fact`, `instruction`),
  *    defaulting invalid categories safely to `'fact'`.
  */
-export function validateAndParseMemoryJson(rawJson: string): { success: boolean; data?: MemoryItem[]; error?: string } {
+export function validateAndParseMemoryJson(
+  rawJson: string,
+  targetProfileId?: string
+): { success: boolean; data?: MemoryItem[]; error?: string } {
   try {
     // 1. Enforce payload size limit (max 1MB)
     if (rawJson.length > 1024 * 1024) {
@@ -348,13 +346,19 @@ export function validateAndParseMemoryJson(rawJson: string): { success: boolean;
             .filter(Boolean)
         : [];
 
+      // Generate fresh unique ID for every imported item to avoid ID conflicts and guarantee immediate display
+      const freshId = `mem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}_${Math.random().toString(36).substring(2, 6)}`;
+
+      // Reassign personaId to active target profile ID if provided, otherwise preserve or fallback
+      const effectivePersonaId = targetProfileId
+        ? targetProfileId
+        : (item.personaId && typeof item.personaId === 'string' && item.personaId.length < 64
+            ? sanitizeText(item.personaId)
+            : 'work_code');
+
       validated.push({
-        id: item.id && typeof item.id === 'string' && item.id.length < 64
-          ? sanitizeText(item.id)
-          : `mem_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        personaId: item.personaId && typeof item.personaId === 'string' && item.personaId.length < 64
-          ? sanitizeText(item.personaId)
-          : 'work_code',
+        id: freshId,
+        personaId: effectivePersonaId,
         category: (['stack', 'project', 'preference', 'constraint', 'fact', 'instruction'].includes(item.category)
           ? item.category
           : 'fact') as MemoryItem['category'],

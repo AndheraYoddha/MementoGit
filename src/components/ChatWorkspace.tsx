@@ -11,16 +11,18 @@
  *    showing the exact profile facts that were injected into that specific turn's prompt context.
  * 4. Developer / Code Inspector Bridge: A dedicated "View Generation Code" button on every AI
  *    bubble that summons `DevInspectorModal` to review raw system instructions and LLM configs.
- * 5. Auto-Learned Memory Notification: Floating real-time toast that pops up when background
- *    fact extraction discovers and persists new preferences/constraints into the active profile.
- * 6. Demo Quota Counter: Visual indicator of message consumption against the 50-message limit.
- *
- * ZERO RUNTIME MODIFICATION GUARD:
- * Layout, Tailwind CSS classes, event handlers, and modal lifecycles are strictly preserved.
+ * 5. Stacked FIFO Auto-Learned Memory Notifications: Floating real-time toast queue that stacks
+ *    consecutive background memory captures cleanly with 5s auto-dismiss and manual close.
+ * 6. Right-Hand Collapsible Conversations Panel: Start, switch, and delete separate chat threads
+ *    per profile without losing isolated memory context.
+ * 7. Plain-Text Bubble Sanitization: Strips raw Markdown syntax (###, **, backticks) from assistant
+ *    bubbles while preserving complete markdown code in the developer inspector.
+ * 8. Dynamic Starter Prompts: Synthesizes starter prompt chips dynamically from active profile facts,
+ *    hiding them cleanly once messages are present.
  * =================================================================================================
  */
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Send,
   Sparkles,
@@ -35,15 +37,30 @@ import {
   ChevronDown,
   Lightbulb,
   Cpu,
-  Code
+  Code,
+  MessageSquare,
+  Plus
 } from 'lucide-react';
-import { Persona, ChatMessage, MemoryItem, Profile, ExtractedFact } from '../types';
+import {
+  Persona,
+  ChatMessage,
+  MemoryItem,
+  Profile,
+  ExtractedFact,
+  ConversationThread
+} from '../types';
+import { stripMarkdown } from '../lib/personaLogic';
 import { DevInspectorModal } from './DevInspectorModal';
 
-interface ChatWorkspaceProps {
+export interface ChatWorkspaceProps {
   activePersona: Persona;
   activeProfile?: Profile | null;
   messages: ChatMessage[];
+  threads?: ConversationThread[];
+  activeThreadId?: string;
+  onSelectThread?: (threadId: string) => void;
+  onCreateThread?: (title?: string) => string;
+  onDeleteThread?: (threadId: string) => void;
   onSendMessage: (content: string) => void;
   onClearChat: () => void;
   isSending: boolean;
@@ -68,10 +85,21 @@ interface ChatWorkspaceProps {
   };
 }
 
+interface MemoryToastItem {
+  id: string;
+  profileName: string;
+  facts: ExtractedFact[];
+}
+
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   activePersona,
   activeProfile,
   messages,
+  threads = [],
+  activeThreadId = 'main',
+  onSelectThread,
+  onCreateThread,
+  onDeleteThread,
   onSendMessage,
   onClearChat,
   isSending,
@@ -90,14 +118,45 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [inputText, setInputText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedDevMessage, setSelectedDevMessage] = useState<ChatMessage | null>(null);
-  // Track open state for individual message memory accordions by message ID
   const [expandedMemoryMsgIds, setExpandedMemoryMsgIds] = useState<Record<string, boolean>>({});
+  const [isThreadsPanelOpen, setIsThreadsPanelOpen] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return window.innerWidth >= 1024;
+    }
+    return true;
+  });
+  const [toasts, setToasts] = useState<MemoryToastItem[]>([]);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamingText, isSending]);
+
+  // Handle autoLearnedNotice into stacked FIFO toasts queue
+  useEffect(() => {
+    if (autoLearnedNotice && autoLearnedNotice.facts && autoLearnedNotice.facts.length > 0) {
+      const toastId = `toast_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const newToast: MemoryToastItem = {
+        id: toastId,
+        profileName: autoLearnedNotice.profileName,
+        facts: autoLearnedNotice.facts
+      };
+
+      setToasts((prev) => [...prev, newToast]);
+      if (onClearAutoLearnedNotice) {
+        onClearAutoLearnedNotice();
+      }
+
+      // Auto dismiss after 5000ms
+      const timer = setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== toastId));
+      }, 5000);
+
+      return () => clearTimeout(timer);
+    }
+  }, [autoLearnedNotice, onClearAutoLearnedNotice]);
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -135,15 +194,199 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }));
   };
 
+  // Synthesize dynamic starter prompts from active profile memories
+  const dynamicSuggestedPrompts = useMemo(() => {
+    if (activeMemories.length === 0) {
+      return activePersona.suggestedPrompts || [];
+    }
+
+    const generated: string[] = [];
+    const sampleFacts = activeMemories.slice(0, 2);
+
+    for (const mem of sampleFacts) {
+      const snippet = mem.content.length > 35 ? `${mem.content.slice(0, 35)}...` : mem.content;
+      if (mem.category === 'stack') {
+        generated.push(`Help me design an architecture using ${snippet}`);
+      } else if (mem.category === 'preference') {
+        generated.push(`Plan my next step respecting ${snippet}`);
+      } else if (mem.category === 'constraint') {
+        generated.push(`Review my task keeping in mind ${snippet}`);
+      } else {
+        generated.push(`What do you know about ${snippet}?`);
+      }
+    }
+
+    generated.push(`Summarize all my saved ${activePersona.name} facts`);
+
+    for (const defPrompt of activePersona.suggestedPrompts) {
+      if (generated.length < 4 && !generated.includes(defPrompt)) {
+        generated.push(defPrompt);
+      }
+    }
+
+    return generated.slice(0, 4);
+  }, [activeMemories, activePersona]);
+
+  const activeThread = useMemo(() => {
+    return threads.find((t) => t.id === activeThreadId) || threads[0];
+  }, [threads, activeThreadId]);
+
   return (
-    <div className="flex-1 flex overflow-hidden relative bg-white">
+    <div className="flex-1 flex overflow-hidden relative bg-white h-[calc(100vh-3.5rem)]">
+      {/* Left-Hand Collapsible Conversations Panel */}
+      {isThreadsPanelOpen && (
+        <div className="fixed inset-0 z-40 lg:relative lg:inset-auto flex">
+          {/* Mobile backdrop */}
+          <div
+            className="fixed inset-0 bg-black/20 lg:hidden"
+            onClick={() => setIsThreadsPanelOpen(false)}
+          />
+          <aside className="relative mr-auto lg:mr-0 w-72 sm:w-80 shrink-0 border-r border-gray-200 bg-[#fafafa] flex flex-col h-full z-40 shadow-xl lg:shadow-none animate-in slide-in-from-left duration-150">
+            {/* Sticky Conversations Header with + New Chat */}
+            <div className="p-3.5 border-b border-gray-200 flex items-center justify-between bg-white shrink-0 sticky top-0 z-10">
+              <div className="flex items-center gap-1.5">
+                <MessageSquare className="w-4 h-4 text-gray-700" />
+                <h3 className="text-xs font-semibold text-gray-900">Conversations</h3>
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-gray-100 text-gray-600">
+                  {threads.length}
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newId = onCreateThread?.(`Chat ${threads.length + 1}`);
+                    if (newId && onSelectThread) onSelectThread(newId);
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-medium transition cursor-pointer min-h-[44px]"
+                  title="Start a new conversation thread"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsThreadsPanelOpen(false)}
+                  className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+                  title="Close Conversations Panel"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Independent Scrollable Thread List */}
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+              {threads.map((thread) => {
+                const isActive = thread.id === activeThreadId;
+                const msgCount = thread.messages?.length || 0;
+                return (
+                  <div
+                    key={thread.id}
+                    onClick={() => onSelectThread?.(thread.id)}
+                    className={`group relative flex items-center justify-between p-2.5 rounded-xl border transition cursor-pointer min-h-[44px] ${
+                      isActive
+                        ? 'bg-white border-gray-400 shadow-xs'
+                        : 'bg-white/60 hover:bg-white border-gray-200/80 text-gray-700'
+                    }`}
+                  >
+                    <div className="flex-1 min-w-0 pr-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-[#9333EA]' : 'bg-gray-300'}`} />
+                        <span className={`text-xs truncate block ${isActive ? 'font-semibold text-gray-900' : 'font-medium text-gray-700'}`}>
+                          {thread.title || 'Untitled Chat'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-gray-400 font-mono">
+                        <span>{msgCount} {msgCount === 1 ? 'msg' : 'msgs'}</span>
+                        <span>•</span>
+                        <span>{new Date(thread.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>
+                      </div>
+                    </div>
+
+                    {thread.id !== 'main' && onDeleteThread && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteThread(thread.id);
+                        }}
+                        title="Delete thread"
+                        aria-label={`Delete ${thread.title}`}
+                        className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-1.5 text-gray-400 hover:text-red-600 rounded transition min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+        </div>
+      )}
+
       {/* Main Chat Feed Area */}
-      <main className="flex-1 flex flex-col bg-white relative overflow-hidden">
+      <main className="flex-1 flex flex-col bg-white relative overflow-hidden min-w-0 h-full">
+        {/* Chat Header Sub-Bar */}
+        <div className="px-4 sm:px-8 py-2 border-b border-gray-100 flex items-center gap-2 bg-white/90 backdrop-blur-xs shrink-0 overflow-x-auto no-scrollbar">
+          {/* Group: Chats (X) and + New Chat side-by-side on the left */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Toggle Conversations Sidebar Button */}
+            <button
+              type="button"
+              onClick={() => setIsThreadsPanelOpen(!isThreadsPanelOpen)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer min-h-[44px] ${
+                isThreadsPanelOpen
+                  ? 'bg-gray-900 text-white border-gray-900'
+                  : 'bg-white hover:bg-gray-50 border-gray-200 text-gray-700'
+              }`}
+              title="Toggle conversations sidebar"
+              aria-label="Toggle conversations sidebar"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Chats ({threads.length})</span>
+            </button>
+
+            {/* Quick New Chat Button directly next to Chats button */}
+            <button
+              type="button"
+              onClick={() => {
+                const newId = onCreateThread?.(`Chat ${threads.length + 1}`);
+                if (newId && onSelectThread) onSelectThread(newId);
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 border border-gray-200 text-gray-800 text-xs font-medium transition cursor-pointer min-h-[44px]"
+              title="Start a new conversation thread"
+              aria-label="Start a new conversation thread"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Chat</span>
+            </button>
+          </div>
+
+          {/* Subtle Vertical Divider */}
+          <div className="h-4 w-px bg-gray-200 mx-1 shrink-0" aria-hidden="true" />
+
+          {/* Active Profile / Thread Breadcrumb */}
+          <div className="flex items-center gap-1.5 min-w-0 truncate text-xs text-gray-700">
+            <span className="text-base select-none shrink-0">{activePersona.emoji}</span>
+            <span className="font-semibold text-gray-900 truncate">{activePersona.name}</span>
+            {activeThread && (
+              <>
+                <span className="text-gray-400 select-none">/</span>
+                <span className="text-[11px] text-gray-500 font-mono truncate">
+                  {activeThread.title}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
         {/* Messages Feed */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-6 max-w-3xl w-full mx-auto">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6 w-full max-w-6xl mx-auto">
           {/* Welcome Intro if empty */}
           {messages.length === 0 && (
-            <div className="my-12 p-8 rounded-2xl bg-gray-50 border border-gray-200 text-center space-y-3">
+            <div className="my-8 sm:my-12 p-6 sm:p-8 rounded-2xl bg-gray-50 border border-gray-200 text-center space-y-3">
               <span className="text-4xl select-none" role="img" aria-label={activePersona.name}>
                 {activePersona.emoji}
               </span>
@@ -153,6 +396,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <p className="text-xs text-gray-500 max-w-md mx-auto">
                 {activePersona.description}
               </p>
+              <div className="pt-2 text-[11px] text-gray-400 font-mono">
+                {activeMemories.length} active facts injected into Memento context
+              </div>
             </div>
           )}
 
@@ -161,6 +407,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             const isUser = message.role === 'user';
             const isMemoryExpanded = Boolean(expandedMemoryMsgIds[message.id]);
             const memoryCount = message.appliedMemories?.length || 0;
+            const displayContent = isUser ? message.content : stripMarkdown(message.content);
 
             return (
               <div
@@ -176,10 +423,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                 {/* Message Bubble */}
                 <div
-                  className={`relative rounded-2xl p-4 text-sm leading-relaxed max-w-[85%] sm:max-w-2xl ${
+                  className={`relative rounded-2xl p-4 text-sm leading-relaxed ${
                     isUser
-                      ? 'bg-gray-100 text-gray-900 rounded-tr-sm border border-gray-200'
-                      : 'bg-[#f7f7f8] text-gray-900 rounded-tl-sm border border-gray-200/80 shadow-xs'
+                      ? 'bg-gray-100 text-gray-900 rounded-tr-sm border border-gray-200 max-w-[88%] sm:max-w-2xl'
+                      : 'bg-[#f7f7f8] text-gray-900 rounded-tl-sm border border-gray-200/80 shadow-xs max-w-[95%] sm:max-w-5xl'
                   }`}
                 >
                   {/* Top metadata for AI message */}
@@ -204,23 +451,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() => copyToClipboard(message.content, message.id)}
+                          onClick={() => copyToClipboard(displayContent, message.id)}
                           aria-label="Copy response text"
-                          className="p-1 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-200/60 transition"
+                          className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-200/60 transition min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer"
                         >
                           {copiedId === message.id ? (
-                            <Check className="w-3 h-3 text-emerald-600" />
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
                           ) : (
-                            <Copy className="w-3 h-3" />
+                            <Copy className="w-3.5 h-3.5" />
                           )}
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Clean Markdown Message Body without raw context echoes */}
-                  <div className="whitespace-pre-wrap font-sans space-y-2 text-gray-900 leading-relaxed">
-                    {message.content}
+                  {/* Clean Plain-Text Message Body (no raw markdown formatting in bubbles) */}
+                  <div className="whitespace-pre-wrap font-sans space-y-2 text-gray-900 leading-relaxed text-sm">
+                    {displayContent}
                   </div>
 
                   {/* AI Assistant Actions Bar: Memory Accordion + Developer Inspector */}
@@ -230,7 +477,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => toggleMemoryAccordion(message.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-gray-600 hover:text-gray-900 bg-white border border-gray-200 shadow-xs transition cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-gray-600 hover:text-gray-900 bg-white border border-gray-200 shadow-xs transition cursor-pointer min-h-[36px]"
                           aria-expanded={isMemoryExpanded}
                         >
                           {isMemoryExpanded ? (
@@ -248,7 +495,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedDevMessage(message)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-indigo-700 hover:text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 border border-indigo-200/80 shadow-xs transition cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-indigo-700 hover:text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 border border-indigo-200/80 shadow-xs transition cursor-pointer min-h-[36px]"
                         title="View generation code, exact system prompt, and fact extraction logic"
                       >
                         <Code className="w-3 h-3 text-indigo-600" />
@@ -295,7 +542,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <Bot className="w-3.5 h-3.5 animate-pulse" />
               </div>
 
-              <div className="rounded-2xl p-4 bg-[#f7f7f8] border border-gray-200 text-gray-900 rounded-tl-sm shadow-xs space-y-2 max-w-[85%] sm:max-w-2xl w-full">
+              <div className="rounded-2xl p-4 bg-[#f7f7f8] border border-gray-200 text-gray-900 rounded-tl-sm shadow-xs space-y-2 max-w-[95%] sm:max-w-5xl w-full">
                 <div className="flex items-center justify-between text-xs text-gray-500 pb-2 border-b border-gray-200">
                   <span className="flex items-center gap-1.5 font-medium text-gray-800">
                     <Sparkles className="w-3 h-3 text-gray-500 animate-spin" />
@@ -307,7 +554,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 </div>
 
                 <div className="whitespace-pre-wrap font-sans text-sm text-gray-900 leading-relaxed">
-                  {streamingText || (
+                  {streamingText ? (
+                    stripMarkdown(streamingText)
+                  ) : (
                     <div className="flex items-center gap-1 text-gray-400 py-1">
                       <span className="w-1.5 h-1.5 rounded-full bg-gray-600 animate-bounce" />
                       <span className="w-1.5 h-1.5 rounded-full bg-gray-600 animate-bounce [animation-delay:0.2s]" />
@@ -322,28 +571,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Suggestion Chips */}
-        <div className="max-w-3xl w-full mx-auto px-4 sm:px-6 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar">
-          <span className="text-[10px] text-gray-400 font-semibold uppercase tracking-wider shrink-0 flex items-center gap-1">
-            <Lightbulb className="w-3 h-3 text-amber-500" /> Prompts:
-          </span>
-          {activePersona.suggestedPrompts.map((prompt, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => handleSelectSuggestedPrompt(prompt)}
-              className="text-xs px-2.5 py-1 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 whitespace-nowrap transition cursor-pointer"
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
+        {/* Dynamic Starter Prompts (Visible ONLY when thread has no messages) */}
+        {messages.length === 0 && (
+          <div className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+            <span className="text-[10px] text-gray-400 font-semibold uppercase tracking-wider shrink-0 flex items-center gap-1">
+              <Lightbulb className="w-3 h-3 text-amber-500" /> Prompts:
+            </span>
+            {dynamicSuggestedPrompts.map((prompt, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => handleSelectSuggestedPrompt(prompt)}
+                className="text-xs px-3 py-2 rounded-full bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 whitespace-nowrap transition cursor-pointer min-h-[44px] flex items-center"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Bottom-Pinned Chat Input Bar */}
-        <div className="p-4 sm:p-6 pt-1 max-w-3xl w-full mx-auto">
+        <div className="p-4 sm:p-8 pt-1 w-full max-w-6xl mx-auto shrink-0">
           <form
             onSubmit={handleSend}
-            className="relative rounded-2xl bg-white border border-gray-300 shadow-sm focus-within:border-gray-500 focus-within:ring-1 focus-within:ring-gray-400 transition"
+            className="relative rounded-2xl bg-white border border-gray-300 shadow-xs focus-within:border-gray-500 focus-within:ring-1 focus-within:ring-gray-400 transition"
           >
             <textarea
               ref={textareaRef}
@@ -367,7 +618,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={onOpenBYOKModal}
-                  className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-mono text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition cursor-pointer"
+                  className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-mono text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition cursor-pointer min-h-[36px]"
                   title="Configure Gemini Model"
                 >
                   <Cpu className="w-3 h-3 text-gray-500" />
@@ -378,7 +629,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={onOpenMemoryDrawer}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-mono text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition cursor-pointer"
+                  className="flex items-center gap-1 px-2 py-1 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-mono text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition cursor-pointer min-h-[36px]"
                   title="View active persona memory facts"
                 >
                   <Brain className="w-3 h-3 text-gray-500" />
@@ -391,7 +642,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 type="submit"
                 disabled={!inputText.trim() || isSending || Boolean(userQuota?.limitReached)}
                 aria-label="Send message"
-                className="p-2 rounded-xl bg-gray-900 hover:bg-black text-white disabled:opacity-30 disabled:cursor-not-allowed shadow-xs transition flex items-center justify-center cursor-pointer"
+                className="p-2.5 rounded-xl bg-gray-900 hover:bg-black text-white disabled:opacity-30 disabled:cursor-not-allowed shadow-xs transition flex items-center justify-center cursor-pointer min-h-[44px] min-w-[44px]"
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -400,7 +651,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
           {/* Under-input notice */}
           <div className="mt-2 text-center text-[11px] text-gray-400 flex items-center justify-center gap-2">
-            <span>Memento combines isolated profile memories with Gemini.</span>
+            <span>Pure Memento Mode: Zero ghost memory.</span>
             {userQuota && (
               <span className={`font-mono ${userQuota.limitReached ? 'text-red-500 font-semibold' : 'text-gray-500'}`}>
                 • Demo: {userQuota.messageCount}/{userQuota.maxMessages}
@@ -438,7 +689,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <button
                   onClick={onCloseContextDrawer}
                   aria-label="Close Threads and Context Drawer"
-                  className="p-1 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-200/60 transition"
+                  className="p-1 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-200/60 transition min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -478,7 +729,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       onCloseContextDrawer();
                       onOpenMemoryDrawer();
                     }}
-                    className="text-xs font-medium text-gray-900 hover:underline cursor-pointer"
+                    className="text-xs font-medium text-gray-900 hover:underline cursor-pointer min-h-[44px] flex items-center"
                   >
                     Manage
                   </button>
@@ -509,7 +760,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     onClearChat();
                     onCloseContextDrawer();
                   }}
-                  className="w-full py-2 px-3 rounded-lg text-xs font-medium text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  className="w-full py-2 px-3 rounded-lg text-xs font-medium text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 flex items-center justify-center gap-1.5 transition cursor-pointer min-h-[44px]"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Clear Current Conversation
@@ -520,64 +771,67 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Auto-Learned Memory Floating Notification Toast */}
-      {autoLearnedNotice && autoLearnedNotice.facts.length > 0 && (
-        <div className="fixed top-16 right-4 sm:right-8 z-50 max-w-sm w-full rounded-2xl bg-white border border-emerald-300 shadow-2xl p-3.5 animate-in slide-in-from-top-4 flex items-start gap-3">
-          <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5">
-            <Sparkles className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between gap-1">
-              <h4 className="text-xs font-semibold text-gray-900 flex items-center gap-1.5">
-                <span>Auto-Learned Memory</span>
-                <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono">
-                  +{autoLearnedNotice.facts.length}
-                </span>
-              </h4>
-              {onClearAutoLearnedNotice && (
-                <button
-                  type="button"
-                  onClick={onClearAutoLearnedNotice}
-                  className="p-1 rounded text-gray-400 hover:text-gray-700 transition cursor-pointer"
-                  aria-label="Dismiss Notification"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            <p className="text-[11px] text-gray-600 mt-0.5">
-              Saved into <strong>{autoLearnedNotice.profileName}</strong>:
-            </p>
-            <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
-              {autoLearnedNotice.facts.map((f, i) => (
-                <div
-                  key={i}
-                  className="text-[11px] font-mono bg-emerald-50 text-emerald-900 px-2 py-1 rounded border border-emerald-200/60 truncate"
-                  title={f.content}
-                >
-                  [{f.category.toUpperCase()}] {f.content}
+      {/* Stacked FIFO Auto-Learned Memory Notification Toasts */}
+      {toasts.length > 0 && (
+        <div className="fixed top-16 right-4 sm:right-8 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="pointer-events-auto w-full rounded-2xl bg-white border border-emerald-300 shadow-2xl p-3.5 animate-in slide-in-from-top-3 flex items-start gap-3"
+            >
+              <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5">
+                <Sparkles className="w-4 h-4 text-emerald-600" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-1">
+                  <h4 className="text-xs font-semibold text-gray-900 flex items-center gap-1.5">
+                    <span>Auto-Learned Memory</span>
+                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono">
+                      +{toast.facts.length}
+                    </span>
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                    className="p-1 rounded text-gray-400 hover:text-gray-700 transition cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
+                    aria-label="Dismiss Notification"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-              ))}
+                <p className="text-[11px] text-gray-600 mt-0.5">
+                  Saved into <strong>{toast.profileName}</strong>:
+                </p>
+                <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
+                  {toast.facts.map((f, i) => (
+                    <div
+                      key={i}
+                      className="text-[11px] font-mono bg-emerald-50 text-emerald-900 px-2 py-1 rounded border border-emerald-200/60 truncate"
+                      title={f.content}
+                    >
+                      [{f.category.toUpperCase()}] {f.content}
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={onOpenMemoryDrawer}
+                    className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
+                  >
+                    View in Memory Bank &rarr;
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                    className="text-[10px] text-gray-400 hover:text-gray-600 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="mt-2 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={onOpenMemoryDrawer}
-                className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
-              >
-                View in Memory Bank &rarr;
-              </button>
-              {onClearAutoLearnedNotice && (
-                <button
-                  type="button"
-                  onClick={onClearAutoLearnedNotice}
-                  className="text-[10px] text-gray-400 hover:text-gray-600"
-                >
-                  Dismiss
-                </button>
-              )}
-            </div>
-          </div>
+          ))}
         </div>
       )}
 

@@ -2,6 +2,8 @@ export type PersonaAccent = 'cyan' | 'purple' | 'emerald' | 'amber';
 
 export type MemoryCategory = 'stack' | 'project' | 'preference' | 'constraint' | 'fact' | 'instruction';
 
+export type LLMProvider = 'gemini' | 'claude' | 'gpt' | 'grok' | 'kimi';
+
 export interface MemoryItem {
   id: string;
   personaId: string; // persona id or 'global'
@@ -41,6 +43,7 @@ export interface ExtractedFact {
   content: string;
   category: MemoryCategory;
   tags?: string[];
+  replacesContent?: string | null;
 }
 
 export interface ChatMessage {
@@ -60,6 +63,7 @@ export interface ChatMessage {
     systemInstruction: string;
     injectedMemories: string[];
     historyCount: number;
+    useConversationHistory?: boolean;
   };
 }
 
@@ -71,9 +75,34 @@ export interface PersonaConversation {
   messages: ChatMessage[];
 }
 
+export interface ConversationThread {
+  id: string;
+  profileId: string;
+  title: string;
+  createdAt: string;
+  updatedAt?: string;
+  messages: ChatMessage[];
+}
+
+export interface BYOKSettings {
+  provider: LLMProvider;
+  apiKey: string;
+  model: string;
+}
+
 export interface AppSettings {
-  geminiApiKey: string;
-  model: 'gemini-1.5-flash' | 'gemini-2.5-flash' | 'gemini-1.5-pro';
+  provider: LLMProvider;
+  apiKey: string;
+  model: string;
+  geminiApiKey: string; // backward compatibility with existing UI
   linkGlobalMemory: boolean;
-  activePersonaId: string;
+  activePersonaId?: string;
+  useConversationHistory?: boolean;
+}
+
+export interface AvailableModel {
+  id: string;
+  name: string;
+  description?: string;
+  provider?: LLMProvider;
 }

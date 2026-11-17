@@ -22,7 +22,7 @@
  * =================================================================================================
  */
 
-import { Persona, MemoryItem, ExtractedFact } from '../types';
+import { Persona, MemoryItem, ExtractedFact, AvailableModel, LLMProvider } from '../types';
 import { getCurrentIdToken } from '../lib/firebaseConfig';
 
 export interface SendMessageOptions {
@@ -33,6 +33,7 @@ export interface SendMessageOptions {
   model?: string;
   linkGlobal?: boolean;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  useConversationHistory?: boolean;
   onStreamChunk?: (chunkText: string) => void;
 }
 
@@ -106,7 +107,6 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
     userMessage,
     activeMemories,
     apiKey,
-    linkGlobal = true,
     history = [],
     onStreamChunk
   } = options;
@@ -127,8 +127,9 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
         persona,
         userMessage,
         activeMemories,
-        linkGlobal,
+        linkGlobal: false,
         history,
+        useConversationHistory: options.useConversationHistory ?? false,
         stream: true,
         userApiKey: apiKey
       })
@@ -312,4 +313,38 @@ export async function extractFactsFromChat(options: {
     console.warn('extractFactsFromChat error:', err);
     return [];
   }
+}
+
+/**
+ * Fetches available models from /api/models supporting generateContent.
+ */
+export async function fetchAvailableModels(
+  provider: LLMProvider = 'gemini',
+  apiKey?: string
+): Promise<{ provider: LLMProvider; models: AvailableModel[] }> {
+  try {
+    const idToken = await getCurrentIdToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json'
+    };
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    const res = await fetch('/api/models', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ provider, apiKey })
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch (err) {
+    console.warn('Failed to fetch models from /api/models:', err);
+  }
+  return {
+    provider,
+    models: [
+      { id: 'gemini-3.1-flash-lite', name: 'Default (gemini-3.1-flash-lite)', description: 'Built-in default model' }
+    ]
+  };
 }

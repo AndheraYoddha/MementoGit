@@ -25,6 +25,7 @@
  */
 
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
+import { getFirestore, type Firestore } from 'firebase/firestore';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -59,6 +60,7 @@ export const isFirebaseConfigured = Boolean(
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
+let db: Firestore | null = null;
 let googleProvider: GoogleAuthProvider | null = null;
 
 try {
@@ -68,6 +70,7 @@ try {
     app = getApp();
   }
   auth = getAuth(app);
+  db = getFirestore(app);
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({
     prompt: 'select_account'
@@ -76,7 +79,7 @@ try {
   console.error('Firebase Web App initialization error:', err);
 }
 
-export { app, auth, googleProvider };
+export { app, auth, db, googleProvider };
 export {
   signInWithPopup,
   signInWithRedirect,
@@ -147,14 +150,24 @@ export async function fetchUserQuota(): Promise<{
 }> {
   const token = await getCurrentIdToken();
   try {
-    const res = await fetch('/api/user-quota', {
+    const res = await fetch('/api/status', {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     });
     if (res.ok) {
-      return await res.json();
+      const data = await res.json();
+      const messageCount = typeof data.messageCount === 'number' ? data.messageCount : 0;
+      const maxMessages = typeof data.maxMessages === 'number' ? data.maxMessages : (data.maxDemoMessages ?? 50);
+      const remaining = typeof data.remaining === 'number' ? data.remaining : Math.max(0, maxMessages - messageCount);
+      return {
+        authenticated: Boolean(token),
+        messageCount,
+        maxMessages,
+        remaining,
+        limitReached: messageCount >= maxMessages
+      };
     }
   } catch (e) {
     console.warn('Failed to fetch user quota from server:', e);
   }
-  return { authenticated: Boolean(token), messageCount: 0, maxMessages: 10, remaining: 10, limitReached: false };
+  return { authenticated: Boolean(token), messageCount: 0, maxMessages: 50, remaining: 50, limitReached: false };
 }

@@ -32,8 +32,24 @@ service cloud.firestore {
         
       allow delete: if isOwner(userId);
 
-      // Subcollections: user profiles, memories, and chats
+      // Subcollections: user profiles, memories, threads, and chats
       match /profiles/{profileId} {
+        allow read, write: if isOwner(userId) && isValidPayload();
+
+        match /threads/{threadId} {
+          allow read, write: if isOwner(userId) && isValidPayload();
+        }
+
+        match /memories/{memoryId} {
+          allow read, write: if isOwner(userId) && isValidPayload();
+        }
+
+        match /{allChildren=**} {
+          allow read, write: if isOwner(userId) && isValidPayload();
+        }
+      }
+
+      match /global_memories/{memId} {
         allow read, write: if isOwner(userId) && isValidPayload();
       }
 

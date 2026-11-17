@@ -230,16 +230,163 @@ if (apiKey && apiKey.trim().length > 0) {
 }
 
 // ----------------------------------------------------------------------------
-// 4. Server Health & Model Status Endpoint
+// 4. Server Health, Model Status & Quota Endpoint
 // ----------------------------------------------------------------------------
-app.get('/api/status', (_req, res) => {
+app.get('/api/status', async (req, res) => {
+  const authUser = await verifyAuthToken(req);
+  let messageCount = 0;
+
+  if (authUser && adminDb) {
+    try {
+      const userDoc = await adminDb.collection('users').doc(authUser.uid).get();
+      const data = userDoc.data();
+      if (data && typeof data.messageCount === 'number') {
+        messageCount = data.messageCount;
+      }
+    } catch (err) {
+      console.warn('Status quota check error:', err);
+    }
+  }
+
   res.json({
     status: 'online',
     hasServerApiKey: Boolean(apiKey && apiKey.trim().length > 0),
     model: 'gemini-3.8-flash',
     firestoreActive: Boolean(adminDb),
-    maxDemoMessages: MAX_DEMO_MESSAGES
+    maxDemoMessages: MAX_DEMO_MESSAGES,
+    maxMessages: MAX_DEMO_MESSAGES,
+    messageCount,
+    remaining: Math.max(0, MAX_DEMO_MESSAGES - messageCount),
+    authenticated: Boolean(authUser)
   });
+});
+
+// ----------------------------------------------------------------------------
+// 4b. Dynamic Multi-Provider Model Discovery Endpoint (/api/models)
+// ----------------------------------------------------------------------------
+app.post('/api/models', async (req, res) => {
+  const authUser = await verifyAuthToken(req);
+  if (!authUser) {
+    res.status(401).json({ error: 'Authentication required to inspect models.' });
+    return;
+  }
+
+  const { provider = 'gemini', apiKey: userKey } = req.body || {};
+  const hasUserKey = Boolean(userKey && typeof userKey === 'string' && userKey.trim().length > 0);
+
+  if (provider === 'gemini') {
+    // Strictly lock model list when user has not entered their own BYOK key
+    if (!hasUserKey) {
+      res.json({
+        provider: 'gemini',
+        models: [
+          {
+            id: 'gemini-3.1-flash-lite',
+            name: 'Default (gemini-3.1-flash-lite)',
+            description: 'Built-in default model (Locked - enter your custom BYOK key to unlock model catalog)'
+          }
+        ]
+      });
+      return;
+    }
+
+    try {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${userKey.trim()}`);
+      if (!response.ok) {
+        throw new Error(`Google API returned status ${response.status}`);
+      }
+      const data = await response.json();
+      const rawModels: Array<{
+        name: string;
+        displayName?: string;
+        description?: string;
+        supportedGenerationMethods?: string[];
+      }> = data.models || [];
+
+      const filtered = rawModels
+        .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+        .map((m) => {
+          const id = m.name.replace(/^models\//, '');
+          return {
+            id,
+            name: m.displayName || id,
+            description: m.description || `Google Gemini model ${id}`
+          };
+        });
+
+      res.json({
+        provider: 'gemini',
+        models: filtered.length > 0 ? filtered : [
+          {
+            id: 'gemini-3.1-flash-lite',
+            name: 'Default (gemini-3.1-flash-lite)',
+            description: 'Built-in default model'
+          }
+        ]
+      });
+      return;
+    } catch (err) {
+      console.warn('Failed to query Gemini models with user key:', sanitizeLogText((err as Error).message));
+      res.json({
+        provider: 'gemini',
+        models: [
+          {
+            id: 'gemini-3.1-flash-lite',
+            name: 'Default (gemini-3.1-flash-lite)',
+            description: 'Built-in default model'
+          }
+        ]
+      });
+      return;
+    }
+  }
+
+  if (provider === 'claude') {
+    res.json({
+      provider: 'claude',
+      models: [
+        { id: 'claude-3-7-sonnet-latest', name: 'Claude 3.7 Sonnet', description: 'Anthropic flagship hybrid reasoning model (Ready for wiring)' },
+        { id: 'claude-3-5-haiku-latest', name: 'Claude 3.5 Haiku', description: 'Anthropic fast lightweight model (Ready for wiring)' }
+      ]
+    });
+    return;
+  }
+
+  if (provider === 'gpt') {
+    res.json({
+      provider: 'gpt',
+      models: [
+        { id: 'gpt-4o', name: 'GPT-4o', description: 'OpenAI flagship omni model (Ready for wiring)' },
+        { id: 'gpt-4o-mini', name: 'GPT-4o mini', description: 'OpenAI lightweight fast model (Ready for wiring)' },
+        { id: 'o3-mini', name: 'o3-mini', description: 'OpenAI reasoning model (Ready for wiring)' }
+      ]
+    });
+    return;
+  }
+
+  if (provider === 'grok') {
+    res.json({
+      provider: 'grok',
+      models: [
+        { id: 'grok-2-latest', name: 'Grok 2', description: 'xAI Grok flagship model (Ready for wiring)' },
+        { id: 'grok-beta', name: 'Grok Beta', description: 'xAI fast reasoning model (Ready for wiring)' }
+      ]
+    });
+    return;
+  }
+
+  if (provider === 'kimi') {
+    res.json({
+      provider: 'kimi',
+      models: [
+        { id: 'moonshot-v1-8k', name: 'Kimi Moonshot v1 8K', description: 'Moonshot AI conversational model (Ready for wiring)' },
+        { id: 'moonshot-v1-32k', name: 'Kimi Moonshot v1 32K', description: 'Moonshot AI long-context model (Ready for wiring)' }
+      ]
+    });
+    return;
+  }
+
+  res.status(400).json({ error: `Unsupported provider: ${provider}` });
 });
 
 // ----------------------------------------------------------------------------
@@ -297,8 +444,8 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
     persona,
     userMessage,
     activeMemories,
-    linkGlobal = true,
     history = [],
+    useConversationHistory = false,
     stream = true,
     userApiKey
   }: {
@@ -307,6 +454,7 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
     activeMemories: MemoryItem[];
     linkGlobal?: boolean;
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    useConversationHistory?: boolean;
     stream?: boolean;
     userApiKey?: string;
   } = req.body;
@@ -360,7 +508,8 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
 
   // 2. Determine effective Gemini API Key
   const effectiveKey = (userApiKey && userApiKey.trim().length > 0) ? userApiKey.trim() : apiKey.trim();
-  const systemInstruction = buildContextPrompt(persona, activeMemories || [], linkGlobal);
+  const plainTextInstruction = 'Respond in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks). Express concepts directly and conversationally in fluent paragraphs, keeping structured markdown strictly out of the response.';
+  const systemInstruction = `${buildContextPrompt(persona, activeMemories || [], false)}\n\n${plainTextInstruction}`;
 
   // Helper to record successful message count in Firestore
   const recordMessageSuccess = async () => {
@@ -423,12 +572,14 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
         });
 
     const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
-    const recentHistory = (history || []).slice(-6);
-    for (const msg of recentHistory) {
-      contents.push({
-        role: msg.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: msg.content }]
-      });
+    if (useConversationHistory) {
+      const recentHistory = (history || []).slice(-6);
+      for (const msg of recentHistory) {
+        contents.push({
+          role: msg.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: msg.content }]
+        });
+      }
     }
 
     contents.push({
@@ -623,7 +774,7 @@ USER MESSAGE:
 "${userMessage}"
 
 ${assistantResponse ? `ASSISTANT CONTEXT:\n"${assistantResponse.slice(0, 300)}"\n` : ''}
-EXISTING KNOWN MEMORIES (DO NOT RE-EXTRACT OR DUPLICATE):
+EXISTING KNOWN MEMORIES:
 ${existingMemories.length > 0 ? existingMemories.map((m: string, i: number) => `${i + 1}. ${m}`).join('\n') : '(None)'}
 
 EXTRACTION RULES:
@@ -631,20 +782,25 @@ EXTRACTION RULES:
 2. DO NOT extract transient conversational questions, greetings, generic statements (e.g. "What is an API?", "Hello", "Thanks", "I have a question").
 3. DO NOT duplicate any existing known memory.
 4. If no new long-term facts/preferences are present in the user's message, return {"facts": []}.
-5. Allowed categories:
+5. SUPERSEDING & CONFLICT RESOLUTION:
+   - Compare new facts against the EXISTING KNOWN MEMORIES above.
+   - If the user's message updates, replaces, or contradicts an existing memory (for example: name changes, preferred framework changes, updated response length rules or style constraints, schedule shifts), identify the exact or approximate existing memory content to supersede and set it in "replacesContent".
+   - If the fact is completely new without conflict, set "replacesContent": null.
+6. Allowed categories:
    - 'stack': languages, frameworks, databases, tools, hardware
    - 'preference': code style, formatting, response length, tone
    - 'constraint': negative rules ("never do X", "no seafood", "budget limit")
    - 'project': project name, roadmap, upcoming milestones, deadlines
    - 'fact': personal bio, location, company, role
    - 'instruction': persistent procedural instructions
-6. Format output strictly as JSON with this schema:
+7. Format output strictly as JSON with this schema:
 {
   "facts": [
     {
       "content": "Short declarative statement of fact (e.g. 'Prefers TypeScript over plain JavaScript')",
       "category": "stack" | "project" | "preference" | "constraint" | "fact" | "instruction",
-      "tags": ["relevant", "keywords"]
+      "tags": ["relevant", "keywords"],
+      "replacesContent": "Existing known memory content being replaced, or null if new"
     }
   ]
 }`;
@@ -683,12 +839,20 @@ EXTRACTION RULES:
 
     if (extractedJson && Array.isArray(extractedJson.facts)) {
       const existingLower = new Set(existingMemories.map((m: string) => m.toLowerCase().trim()));
-      const validFacts = extractedJson.facts.filter((f: ExtractedFact) => {
-        if (!f || !f.content || typeof f.content !== 'string') return false;
-        const trimmed = f.content.trim();
-        if (trimmed.length < 4) return false;
-        return !existingLower.has(trimmed.toLowerCase());
-      });
+      const validFacts = extractedJson.facts
+        .filter((f: ExtractedFact) => {
+          if (!f || !f.content || typeof f.content !== 'string') return false;
+          const trimmed = f.content.trim();
+          if (trimmed.length < 4) return false;
+          if (f.replacesContent) return true;
+          return !existingLower.has(trimmed.toLowerCase());
+        })
+        .map((f: ExtractedFact) => ({
+          content: f.content.trim(),
+          category: f.category,
+          tags: f.tags || [],
+          replacesContent: f.replacesContent || null
+        }));
 
       res.json({ facts: validFacts, source: 'ai' });
       return;
@@ -700,6 +864,104 @@ EXTRACTION RULES:
     console.error('Fact extraction error:', sanitizeLogText((error as Error).message));
     const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
     res.json({ facts: fallbackFacts, source: 'heuristic-fallback' });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// 7b. Cloud Sync Endpoints (GET/POST /api/sync)
+// ----------------------------------------------------------------------------
+app.get('/api/sync', async (req, res) => {
+  const authUser = await verifyAuthToken(req);
+  if (!authUser || !adminDb) {
+    res.status(401).json({ error: 'Authentication required for cloud synchronization.' });
+    return;
+  }
+
+  try {
+    const uid = authUser.uid;
+    const profilesSnap = await adminDb.collection('users').doc(uid).collection('profiles').get();
+    const profiles: any[] = [];
+    const memories: any[] = [];
+    const conversations: Record<string, any[]> = {};
+
+    for (const pDoc of profilesSnap.docs) {
+      const pData = pDoc.data();
+      profiles.push({ id: pDoc.id, ...pData });
+
+      // Profile memories
+      const memSnap = await pDoc.ref.collection('memories').get();
+      memSnap.forEach((mDoc) => {
+        memories.push({ id: mDoc.id, personaId: pDoc.id, ...mDoc.data() });
+      });
+
+      // Profile threads
+      const threadSnap = await pDoc.ref.collection('threads').get();
+      threadSnap.forEach((tDoc) => {
+        const tData = tDoc.data();
+        if (Array.isArray(tData.messages)) {
+          conversations[pDoc.id] = tData.messages;
+        }
+      });
+    }
+
+    // Global memories
+    const globalSnap = await adminDb.collection('users').doc(uid).collection('global_memories').get();
+    globalSnap.forEach((gDoc) => {
+      memories.push({ id: gDoc.id, personaId: 'global', ...gDoc.data() });
+    });
+
+    res.json({ profiles, memories, conversations });
+  } catch (err) {
+    console.error('API sync read failed:', err);
+    res.status(500).json({ error: 'Failed to read data from cloud.' });
+  }
+});
+
+app.post('/api/sync', async (req, res) => {
+  const authUser = await verifyAuthToken(req);
+  if (!authUser || !adminDb) {
+    res.status(401).json({ error: 'Authentication required for cloud synchronization.' });
+    return;
+  }
+
+  try {
+    const uid = authUser.uid;
+    const { profiles, memories, conversations } = req.body || {};
+
+    if (Array.isArray(profiles)) {
+      for (const p of profiles) {
+        if (!p.id) continue;
+        await adminDb.collection('users').doc(uid).collection('profiles').doc(p.id).set(p, { merge: true });
+      }
+    }
+
+    if (Array.isArray(memories)) {
+      for (const m of memories) {
+        if (!m.id) continue;
+        if (m.personaId === 'global') {
+          await adminDb.collection('users').doc(uid).collection('global_memories').doc(m.id).set(m, { merge: true });
+        } else if (m.personaId) {
+          await adminDb.collection('users').doc(uid).collection('profiles').doc(m.personaId).collection('memories').doc(m.id).set(m, { merge: true });
+        }
+      }
+    }
+
+    if (conversations && typeof conversations === 'object') {
+      for (const [profileId, msgs] of Object.entries(conversations)) {
+        if (!profileId || !Array.isArray(msgs)) continue;
+        await adminDb.collection('users').doc(uid).collection('profiles').doc(profileId).collection('threads').doc('main').set({
+          id: 'main',
+          profileId,
+          messages: msgs,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      }
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error('API sync write failed:', err);
+    res.status(500).json({ error: 'Failed to write data to cloud.' });
   }
 });
 

@@ -41,13 +41,17 @@ export default function App() {
     addMemory,
     deleteMemory,
     togglePinMemory,
-    toggleLinkGlobalMemory,
     exportMemoriesJson,
     importMemoriesJson,
     resetMemoriesToDefault,
     settings,
     updateSettings,
     messages,
+    threads,
+    activeThreadId,
+    selectThread,
+    createThread,
+    deleteThread,
     sendMessage,
     clearCurrentChat,
     isSending,
@@ -61,11 +65,18 @@ export default function App() {
     hasServerKey,
     userQuota,
     autoLearnedNotice,
-    clearAutoLearnedNotice
-  } = usePersonaManager();
+    clearAutoLearnedNotice,
+    isSyncingData,
+    refreshMemoriesFromCloud,
+    availableModels
+  } = usePersonaManager(currentUser);
 
   const isOnline = useOnlineStatus();
-  const isApiKeyActive = hasServerKey || Boolean(settings.geminiApiKey && settings.geminiApiKey.trim());
+  const isUserBYOK = Boolean(
+    (settings.apiKey && settings.apiKey.trim()) ||
+    (settings.geminiApiKey && settings.geminiApiKey.trim())
+  );
+  const isApiKeyActive = hasServerKey || isUserBYOK;
 
   // Listen for real Firebase auth state changes
   useEffect(() => {
@@ -114,6 +125,16 @@ export default function App() {
     );
   }
 
+  // Loading gate during Firestore hydration to prevent empty-fact flash
+  if (isSyncingData) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center">
+        <div className="w-8 h-8 border-2 border-purple-600 border-t-transparent rounded-full animate-spin mb-3" />
+        <p className="text-sm text-gray-500 font-medium">Syncing Memento workspace...</p>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-white text-gray-900 flex flex-col font-sans selection:bg-gray-200 selection:text-gray-900">
       {/* Offline Toast Banner */}
@@ -131,6 +152,7 @@ export default function App() {
         onOpenContextDrawer={() => setIsContextDrawerOpen(true)}
         onOpenBYOKModal={() => setIsBYOKModalOpen(true)}
         hasApiKey={isApiKeyActive}
+        isUserBYOK={isUserBYOK}
         modelName={settings.model}
         currentUser={currentUser}
         onSignOut={handleSignOut}
@@ -154,6 +176,11 @@ export default function App() {
             activePersona={activePersona}
             activeProfile={activeProfile}
             messages={messages}
+            threads={threads}
+            activeThreadId={activeThreadId}
+            onSelectThread={selectThread}
+            onCreateThread={createThread}
+            onDeleteThread={deleteThread}
             onSendMessage={sendMessage}
             onClearChat={clearCurrentChat}
             isSending={isSending}
@@ -181,11 +208,10 @@ export default function App() {
         onAddMemory={addMemory}
         onDeleteMemory={deleteMemory}
         onTogglePin={togglePinMemory}
-        linkGlobalMemory={settings.linkGlobalMemory}
-        onToggleLinkGlobal={toggleLinkGlobalMemory}
         onExportMemories={exportMemoriesJson}
         onImportMemories={importMemoriesJson}
         onResetDefaultMemories={resetMemoriesToDefault}
+        onRefreshCloud={refreshMemoriesFromCloud}
       />
 
       {/* BYOK Settings Modal */}
@@ -194,6 +220,7 @@ export default function App() {
         onClose={() => setIsBYOKModalOpen(false)}
         settings={settings}
         onSaveSettings={updateSettings}
+        availableModels={availableModels}
       />
 
       {/* Optional switch account / login modal */}

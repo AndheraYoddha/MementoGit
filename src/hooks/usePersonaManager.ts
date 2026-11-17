@@ -6,26 +6,26 @@
  * Architecture Overview:
  * `usePersonaManager` is the master custom hook orchestrating the client-side state of Memento:
  * 
- * 1. Multi-Profile Workspaces & Auto-Provisioning:
- *    - On first launch, if no profiles exist in local storage, automatically seeds the default
- *      "Personal" profile (`DEFAULT_INITIAL_PROFILE`).
- *    - Enforces the strict Proof-of-Concept limit: `POC_MAX_PROFILES = 2` (Users can add 1 extra
- *      isolated workspace, e.g., "Work & Code" or "Creative Writing").
- *    - Handles profile selection, inline renaming (✎), and cascading deletion (deleting a profile
- *      safely purges its isolated memories and conversations).
+ * 1. Multi-Profile Workspaces & Cloud Firestore Synchronization:
+ *    - Persists and hydrates all profiles, isolated memories, global memories, and conversation
+ *      threads directly in Cloud Firestore (`users/{uid}/profiles/{profileId}`,
+ *      `users/{uid}/global_memories`, and `threads` subcollections).
+ *    - Provides an `isSyncingData` loading gate on auth state change to prevent empty-fact flashes
+ *      after mobile SSO redirects and performs one-time migration of legacy localStorage data.
+ *    - Fetches user message quota via `GET /api/status` immediately on mount/login for instant
+ *      accurate count display (e.g. 8/50 or 18/50) instead of 0/50.
  * 
- * 2. Strict Memory Isolation:
- *    - Filters the global memory array (`memories`) through `getMemoriesForPersona()` so that
- *      only facts belonging to the active profile's ID are passed to Gemini during chat.
- *    - Prevents cross-profile memory leakage between independent workspaces.
+ * 2. Pure Memento Mode (Zero Ghost Memory):
+ *    - Defaults chat generation to `useConversationHistory: false`, injecting only the active
+ *      profile's Memento facts in `systemInstruction` plus the user's current prompt.
  * 
- * 3. Real-Time Chat & Automatic AI Fact Extraction:
- *    - Sends prompts to `/api/chat` via Server-Sent Events (SSE) streaming.
- *    - Attaches comprehensive generation metadata (`generationDetails`) to each message for
- *      the Developer Code Inspector modal.
- *    - In the background, triggers `extractFactsFromChat()` without blocking chat streaming.
- *    - When new facts/preferences are learned, immediately commits them to the profile's
- *      Memory Bank state (`setMemories`) without requiring a page reload, and surfaces a floating notification.
+ * 3. AI Fact Extraction & Upserts:
+ *    - Asynchronously extracts facts from chat and compares them against existing memories to
+ *      update and supersede conflicting attributes instead of appending duplicates.
+ * 
+ * 4. Dedicated Cloud Memory Refresh & Secure JSON Import:
+ *    - `refreshMemoriesFromCloud()` re-fetches Cloud Firestore memories without deleting local state.
+ *    - JSON Import reassigns items to the active profile ID with fresh unique IDs for instant display.
  * ============================================================================
  */
 
@@ -37,7 +37,9 @@ import {
   ChatMessage,
   AppSettings,
   POC_MAX_PROFILES,
-  ExtractedFact
+  ExtractedFact,
+  LLMProvider,
+  AvailableModel
 } from '../types';
 import {
   profileToPersona,
@@ -45,30 +47,34 @@ import {
   validateAndParseMemoryJson,
   buildContextPrompt
 } from '../lib/personaLogic';
-import { sendChatMessage, extractFactsFromChat } from '../utils/gemini';
-import { fetchUserQuota } from '../lib/firebaseConfig';
+import { sendChatMessage, extractFactsFromChat, fetchAvailableModels } from '../utils/gemini';
+import { fetchUserQuota, auth, onAuthStateChanged, type AppUser, getStoredMockUser } from '../lib/firebaseConfig';
+import {
+  DEFAULT_INITIAL_PROFILE,
+  hydrateUserFirestoreData,
+  saveProfileDoc,
+  deleteProfileDoc,
+  saveMemoryDoc,
+  deleteMemoryDoc,
+  saveThreadDoc,
+  deleteThreadDoc,
+  fetchCloudMemories
+} from '../lib/firestoreSync';
+import { ConversationThread } from '../types';
 
 const STORAGE_KEYS = {
-  PROFILES: 'memento_profiles_poc_v1',
   ACTIVE_PROFILE_ID: 'memento_active_profile_id',
-  MEMORIES: 'memento_memories',
-  SETTINGS: 'memento_settings',
-  CHATS_PREFIX: 'memento_chat_'
+  SETTINGS: 'memento_settings'
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
+  provider: 'gemini',
+  apiKey: '',
   geminiApiKey: '',
-  model: 'gemini-1.5-flash',
+  model: 'gemini-3.1-flash-lite',
   linkGlobalMemory: false,
-  activePersonaId: ''
-};
-
-const DEFAULT_INITIAL_PROFILE: Profile = {
-  id: 'prof_default_personal',
-  name: 'Personal',
-  emoji: '👤',
-  createdAt: '2026-01-01T00:00:00.000Z',
-  description: 'Default personal memory workspace'
+  activePersonaId: '',
+  useConversationHistory: false
 };
 
 const FALLBACK_PERSONA: Persona = {
@@ -88,24 +94,14 @@ const FALLBACK_PERSONA: Persona = {
   ]
 };
 
-export function usePersonaManager() {
-  // Dynamic user profiles (Auto-provisions Default "Personal" profile if empty)
-  const [profiles, setProfiles] = useState<Profile[]>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.PROFILES);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch (e) {
-      console.warn('Profiles read failed:', e);
-    }
-    return [DEFAULT_INITIAL_PROFILE];
-  });
+export function usePersonaManager(userOverride?: AppUser | null) {
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(() => userOverride || getStoredMockUser());
+  const [isSyncingData, setIsSyncingData] = useState<boolean>(true);
 
-  // Active Profile ID: defaults to Default Profile on launch
+  // Dynamic user profiles (Hydrated from Firestore)
+  const [profiles, setProfiles] = useState<Profile[]>([DEFAULT_INITIAL_PROFILE]);
+
+  // Active Profile ID
   const [activeProfileId, setActiveProfileIdState] = useState<string | null>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROFILE_ID);
@@ -116,26 +112,24 @@ export function usePersonaManager() {
     return DEFAULT_INITIAL_PROFILE.id;
   });
 
-  const [memories, setMemories] = useState<MemoryItem[]>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.MEMORIES);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          return parsed;
-        }
-      }
-    } catch (e) {
-      console.warn('Memories read failed:', e);
-    }
-    return [];
-  });
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.SETTINGS);
       if (stored) {
-        return { ...DEFAULT_SETTINGS, ...JSON.parse(stored) };
+        const parsed = JSON.parse(stored);
+        const hasCustomKey = Boolean((parsed.apiKey && parsed.apiKey.trim()) || (parsed.geminiApiKey && parsed.geminiApiKey.trim()));
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          provider: parsed.provider || 'gemini',
+          apiKey: parsed.apiKey || parsed.geminiApiKey || '',
+          geminiApiKey: parsed.geminiApiKey || parsed.apiKey || '',
+          model: hasCustomKey ? (parsed.model || 'gemini-3.1-flash-lite') : 'gemini-3.1-flash-lite',
+          linkGlobalMemory: false,
+          useConversationHistory: Boolean(parsed.useConversationHistory)
+        };
       }
     } catch (e) {
       console.warn('Settings read failed:', e);
@@ -143,24 +137,9 @@ export function usePersonaManager() {
     return DEFAULT_SETTINGS;
   });
 
-  const [conversations, setConversations] = useState<Record<string, ChatMessage[]>>(() => {
-    const loaded: Record<string, ChatMessage[]> = {};
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith(STORAGE_KEYS.CHATS_PREFIX)) {
-          const profileId = key.replace(STORAGE_KEYS.CHATS_PREFIX, '');
-          const val = localStorage.getItem(key);
-          if (val) {
-            loaded[profileId] = JSON.parse(val);
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('Conversations load failed:', e);
-    }
-    return loaded;
-  });
+  const [conversations, setConversations] = useState<Record<string, ChatMessage[]>>({});
+  const [threads, setThreads] = useState<Record<string, ConversationThread[]>>({});
+  const [activeThreadId, setActiveThreadId] = useState<string>('main');
 
   const [isSending, setIsSending] = useState(false);
   const [streamingText, setStreamingText] = useState<string | null>(null);
@@ -168,6 +147,14 @@ export function usePersonaManager() {
   const [isContextDrawerOpen, setIsContextDrawerOpen] = useState(false);
   const [isBYOKModalOpen, setIsBYOKModalOpen] = useState(false);
   const [hasServerKey, setHasServerKey] = useState(true);
+  const [availableModels, setAvailableModels] = useState<AvailableModel[]>([
+    {
+      id: 'gemini-3.1-flash-lite',
+      name: 'Default (gemini-3.1-flash-lite)',
+      description: 'Built-in default model',
+      provider: 'gemini'
+    }
+  ]);
   const [autoLearnedNotice, setAutoLearnedNotice] = useState<{
     profileName: string;
     facts: ExtractedFact[];
@@ -202,7 +189,63 @@ export function usePersonaManager() {
     }
   }, []);
 
-  // Check server-side Gemini API status and user quota on mount
+  // Listen for Firebase Auth state changes & trigger initial hydration
+  useEffect(() => {
+    if (userOverride !== undefined) {
+      setCurrentUser(userOverride);
+    }
+    if (!auth) {
+      setIsSyncingData(false);
+      return;
+    }
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        const appUser: AppUser = {
+          uid: fbUser.uid,
+          email: fbUser.email,
+          displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Memento User',
+          photoURL: fbUser.photoURL,
+          isMockUser: false
+        };
+        setCurrentUser(appUser);
+        setIsSyncingData(true);
+
+        // Fetch quota immediately on mount/login so count displays accurately right away
+        refreshUserQuota();
+
+        // Hydrate all user data from Firestore
+        try {
+          const hydrated = await hydrateUserFirestoreData(fbUser.uid);
+          setProfiles(hydrated.profiles);
+          setMemories(hydrated.memories);
+          setConversations(hydrated.conversations);
+          if (hydrated.threads) {
+            setThreads(hydrated.threads);
+          }
+
+          // Restore or pick active profile
+          const storedProfileId = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROFILE_ID);
+          if (storedProfileId && hydrated.profiles.some((p) => p.id === storedProfileId)) {
+            setActiveProfileIdState(storedProfileId);
+          } else if (hydrated.profiles.length > 0) {
+            setActiveProfileIdState(hydrated.profiles[0].id);
+          }
+        } catch (err) {
+          console.error('Initial Firestore hydration failed:', err);
+        } finally {
+          setIsSyncingData(false);
+        }
+      } else {
+        setCurrentUser(null);
+        setIsSyncingData(false);
+      }
+    });
+
+    return () => unsubscribe();
+  }, [userOverride, refreshUserQuota]);
+
+  // Check server-side Gemini API status and initial quota
   useEffect(() => {
     fetch('/api/status')
       .then((r) => r.json())
@@ -210,13 +253,50 @@ export function usePersonaManager() {
         if (data && data.hasServerApiKey !== undefined) {
           setHasServerKey(data.hasServerApiKey);
         }
+        if (data && typeof data.messageCount === 'number') {
+          setUserQuota((prev) => ({
+            ...prev,
+            messageCount: data.messageCount,
+            maxMessages: data.maxMessages || 50,
+            remaining: data.remaining || Math.max(0, 50 - data.messageCount),
+            limitReached: data.messageCount >= (data.maxMessages || 50)
+          }));
+        }
       })
       .catch(() => {});
 
     refreshUserQuota();
   }, [refreshUserQuota]);
 
-  // Ensure default profile always exists if deleted
+  // Discover models for active provider (locked to default unless custom key is provided)
+  const loadModels = useCallback(async (provider: LLMProvider = 'gemini', key?: string) => {
+    const trimmedKey = key?.trim();
+    if (!trimmedKey) {
+      setAvailableModels([
+        {
+          id: 'gemini-3.1-flash-lite',
+          name: 'Default (gemini-3.1-flash-lite)',
+          description: 'Built-in default model',
+          provider: 'gemini'
+        }
+      ]);
+      return;
+    }
+    try {
+      const res = await fetchAvailableModels(provider, trimmedKey);
+      if (res && Array.isArray(res.models)) {
+        setAvailableModels(res.models);
+      }
+    } catch (e) {
+      console.warn('loadModels error:', e);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadModels(settings.provider, settings.apiKey || settings.geminiApiKey);
+  }, [loadModels, settings.provider, settings.apiKey, settings.geminiApiKey]);
+
+  // Ensure default profile exists if array is empty
   useEffect(() => {
     if (profiles.length === 0) {
       setProfiles([DEFAULT_INITIAL_PROFILE]);
@@ -224,16 +304,7 @@ export function usePersonaManager() {
     }
   }, [profiles]);
 
-  // Save profiles
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.PROFILES, JSON.stringify(profiles));
-    } catch (e) {
-      console.warn('Failed to save profiles:', e);
-    }
-  }, [profiles]);
-
-  // Save active profile ID (or remove if null)
+  // Save active profile ID to localStorage for local session caching
   useEffect(() => {
     try {
       if (activeProfileId) {
@@ -245,15 +316,6 @@ export function usePersonaManager() {
       console.warn('Failed to save active profile ID:', e);
     }
   }, [activeProfileId]);
-
-  // Save memories
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.MEMORIES, JSON.stringify(memories));
-    } catch (e) {
-      console.warn('Failed to save memories:', e);
-    }
-  }, [memories]);
 
   // Save settings
   useEffect(() => {
@@ -270,7 +332,7 @@ export function usePersonaManager() {
     return profiles.find((p) => p.id === activeProfileId) || null;
   }, [profiles, activeProfileId]);
 
-  // Map active profile to Persona interface for ChatWorkspace and memory compatibility
+  // Map active profile to Persona interface
   const activePersona = useMemo<Persona>(() => {
     if (activeProfile) {
       return profileToPersona(activeProfile);
@@ -285,23 +347,131 @@ export function usePersonaManager() {
     }
   }, [profiles, activeProfileId]);
 
-  const saveConversation = useCallback((profileId: string, msgs: ChatMessage[]) => {
+  const activeProfileThreads = useMemo<ConversationThread[]>(() => {
+    if (!activeProfileId) return [];
+    const list = threads[activeProfileId];
+    if (list && list.length > 0) return list;
+    return [{
+      id: 'main',
+      profileId: activeProfileId,
+      title: 'Main Chat',
+      createdAt: new Date().toISOString(),
+      messages: conversations[activeProfileId] || []
+    }];
+  }, [threads, activeProfileId, conversations]);
+
+  const currentMessages = useMemo(() => {
+    if (!activeProfileId) return [];
+    const thread = activeProfileThreads.find((t) => t.id === activeThreadId);
+    if (thread) return thread.messages;
+    return activeProfileThreads[0]?.messages || conversations[activeProfileId] || [];
+  }, [activeProfileThreads, activeThreadId, activeProfileId, conversations]);
+
+  const selectThread = useCallback((threadId: string) => {
+    setActiveThreadId(threadId);
+    setStreamingText(null);
+  }, []);
+
+  const createThread = useCallback((title?: string) => {
+    if (!activeProfileId) return 'main';
+    const newId = `thread_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const newThread: ConversationThread = {
+      id: newId,
+      profileId: activeProfileId,
+      title: title || 'New Chat',
+      createdAt: new Date().toISOString(),
+      messages: []
+    };
+
+    setThreads((prev) => ({
+      ...prev,
+      [activeProfileId]: [newThread, ...(prev[activeProfileId] || [])]
+    }));
+    setActiveThreadId(newId);
+    setStreamingText(null);
+
+    if (currentUser?.uid) {
+      saveThreadDoc(currentUser.uid, activeProfileId, [], newId, newThread.title).catch((e) =>
+        console.warn('Failed to save new thread:', e)
+      );
+    }
+
+    return newId;
+  }, [activeProfileId, currentUser]);
+
+  const deleteThread = useCallback((threadId: string) => {
+    if (!activeProfileId) return;
+
+    setThreads((prev) => {
+      const current = prev[activeProfileId] || [];
+      const filtered = current.filter((t) => t.id !== threadId);
+      const remaining = filtered.length > 0 ? filtered : [{
+        id: 'main',
+        profileId: activeProfileId,
+        title: 'Main Chat',
+        createdAt: new Date().toISOString(),
+        messages: []
+      }];
+      if (activeThreadId === threadId) {
+        setActiveThreadId(remaining[0].id);
+      }
+      return {
+        ...prev,
+        [activeProfileId]: remaining
+      };
+    });
+
+    if (currentUser?.uid) {
+      deleteThreadDoc(currentUser.uid, activeProfileId, threadId).catch((e) =>
+        console.warn('Failed to delete thread from Firestore:', e)
+      );
+    }
+  }, [activeProfileId, activeThreadId, currentUser]);
+
+  // Persist conversation thread to Firestore with optimistic state update
+  const saveConversation = useCallback((profileId: string, msgs: ChatMessage[], threadId: string = activeThreadId, title?: string) => {
     setConversations((prev) => ({
       ...prev,
       [profileId]: msgs
     }));
-    try {
-      localStorage.setItem(STORAGE_KEYS.CHATS_PREFIX + profileId, JSON.stringify(msgs));
-    } catch (e) {
-      console.warn('Failed to save conversation:', e);
-    }
-  }, []);
 
-  // Filter memories strictly for active profile
+    setThreads((prev) => {
+      const currentList = prev[profileId] || [];
+      const existingIdx = currentList.findIndex((t) => t.id === threadId);
+      if (existingIdx !== -1) {
+        const updated = [...currentList];
+        updated[existingIdx] = {
+          ...updated[existingIdx],
+          messages: msgs,
+          title: title || updated[existingIdx].title,
+          updatedAt: new Date().toISOString()
+        };
+        return { ...prev, [profileId]: updated };
+      } else {
+        const newThread: ConversationThread = {
+          id: threadId,
+          profileId,
+          title: title || 'New Chat',
+          createdAt: new Date().toISOString(),
+          messages: msgs,
+          updatedAt: new Date().toISOString()
+        };
+        return { ...prev, [profileId]: [newThread, ...currentList] };
+      }
+    });
+
+    if (currentUser?.uid) {
+      saveThreadDoc(currentUser.uid, profileId, msgs, threadId, title).catch((e) =>
+        console.warn('Failed to save thread to Firestore:', e)
+      );
+    }
+  }, [currentUser, activeThreadId]);
+
+  // Filter memories strictly for active profile (100% strict profile isolation)
   const activePersonaMemories = useMemo(() => {
     if (!activeProfileId) return [];
-    return getMemoriesForPersona(memories, activeProfileId, settings.linkGlobalMemory);
-  }, [memories, activeProfileId, settings.linkGlobalMemory]);
+    return getMemoriesForPersona(memories, activeProfileId);
+  }, [memories, activeProfileId]);
 
   const personaIsolatedMemoryCount = useMemo(() => {
     if (!activeProfileId) return 0;
@@ -312,14 +482,10 @@ export function usePersonaManager() {
     return memories.filter((m) => m.personaId === profileId).length;
   }, [memories]);
 
-  const currentMessages = useMemo(() => {
-    if (!activeProfileId) return [];
-    return conversations[activeProfileId] || [];
-  }, [conversations, activeProfileId]);
-
   // Navigation handlers
   const selectProfile = useCallback((profileId: string | null) => {
     setActiveProfileIdState(profileId);
+    setActiveThreadId('main');
     setStreamingText(null);
   }, []);
 
@@ -341,30 +507,44 @@ export function usePersonaManager() {
     };
 
     setProfiles((prev) => [...prev, newProfile]);
+
+    if (currentUser?.uid) {
+      saveProfileDoc(currentUser.uid, newProfile).catch((e) =>
+        console.warn('Failed to save profile to Firestore:', e)
+      );
+    }
+
     return newProfile;
-  }, [profiles.length]);
+  }, [profiles.length, currentUser]);
 
   const renameProfile = useCallback((id: string, newName: string) => {
     const trimmed = newName.trim();
     if (!trimmed) return;
 
-    setProfiles((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, name: trimmed } : p))
-    );
-  }, []);
+    setProfiles((prev) => {
+      const updated = prev.map((p) => (p.id === id ? { ...p, name: trimmed } : p));
+      const target = updated.find((p) => p.id === id);
+      if (target && currentUser?.uid) {
+        saveProfileDoc(currentUser.uid, target).catch((e) =>
+          console.warn('Failed to update profile in Firestore:', e)
+        );
+      }
+      return updated;
+    });
+  }, [currentUser]);
 
   const deleteProfile = useCallback((id: string) => {
     setProfiles((prev) => prev.filter((p) => p.id !== id));
     setMemories((prev) => prev.filter((m) => m.personaId !== id));
-    try {
-      localStorage.removeItem(STORAGE_KEYS.CHATS_PREFIX + id);
-    } catch {
-      // Safe ignore
-    }
     if (activeProfileId === id) {
       setActiveProfileIdState(null);
     }
-  }, [activeProfileId]);
+    if (currentUser?.uid) {
+      deleteProfileDoc(currentUser.uid, id).catch((e) =>
+        console.warn('Failed to delete profile from Firestore:', e)
+      );
+    }
+  }, [activeProfileId, currentUser]);
 
   const addMemory = useCallback((newMem: Omit<MemoryItem, 'id' | 'createdAt'>) => {
     const created: MemoryItem = {
@@ -373,44 +553,105 @@ export function usePersonaManager() {
       createdAt: new Date().toISOString()
     };
     setMemories((prev) => [created, ...prev]);
+
+    if (currentUser?.uid) {
+      saveMemoryDoc(currentUser.uid, created).catch((e) =>
+        console.warn('Failed to save memory to Firestore:', e)
+      );
+    }
+
     return created;
-  }, []);
+  }, [currentUser]);
 
   const updateMemory = useCallback((id: string, updates: Partial<MemoryItem>) => {
-    setMemories((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, ...updates, updatedAt: new Date().toISOString() } : m))
-    );
-  }, []);
+    setMemories((prev) => {
+      const updated = prev.map((m) =>
+        m.id === id ? { ...m, ...updates, updatedAt: new Date().toISOString() } : m
+      );
+      const target = updated.find((m) => m.id === id);
+      if (target && currentUser?.uid) {
+        saveMemoryDoc(currentUser.uid, target).catch((e) =>
+          console.warn('Failed to update memory in Firestore:', e)
+        );
+      }
+      return updated;
+    });
+  }, [currentUser]);
 
   const deleteMemory = useCallback((id: string) => {
-    setMemories((prev) => prev.filter((m) => m.id !== id));
-  }, []);
+    setMemories((prev) => {
+      const target = prev.find((m) => m.id === id);
+      if (target && currentUser?.uid) {
+        deleteMemoryDoc(currentUser.uid, target).catch((e) =>
+          console.warn('Failed to delete memory from Firestore:', e)
+        );
+      }
+      return prev.filter((m) => m.id !== id);
+    });
+  }, [currentUser]);
 
   const togglePinMemory = useCallback((id: string) => {
-    setMemories((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, isPinned: !m.isPinned } : m))
-    );
-  }, []);
+    setMemories((prev) => {
+      const updated = prev.map((m) =>
+        m.id === id ? { ...m, isPinned: !m.isPinned, updatedAt: new Date().toISOString() } : m
+      );
+      const target = updated.find((m) => m.id === id);
+      if (target && currentUser?.uid) {
+        saveMemoryDoc(currentUser.uid, target).catch((e) =>
+          console.warn('Failed to toggle pin memory in Firestore:', e)
+        );
+      }
+      return updated;
+    });
+  }, [currentUser]);
 
   const toggleLinkGlobalMemory = useCallback(() => {
-    setSettings((prev) => ({
-      ...prev,
-      linkGlobalMemory: !prev.linkGlobalMemory
-    }));
+    // No-op: Global shared memory is disabled for 100% strict profile isolation
   }, []);
 
   const updateSettings = useCallback((newSettings: Partial<AppSettings>) => {
-    setSettings((prev) => ({
-      ...prev,
-      ...newSettings
-    }));
+    setSettings((prev) => {
+      const merged = { ...prev, ...newSettings };
+      if (newSettings.apiKey !== undefined && newSettings.geminiApiKey === undefined) {
+        merged.geminiApiKey = newSettings.apiKey;
+      } else if (newSettings.geminiApiKey !== undefined && newSettings.apiKey === undefined) {
+        merged.apiKey = newSettings.geminiApiKey;
+      }
+      return merged;
+    });
   }, []);
 
   const clearCurrentChat = useCallback(() => {
     if (activeProfileId) {
-      saveConversation(activeProfileId, []);
+      saveConversation(activeProfileId, [], activeThreadId);
     }
-  }, [activeProfileId, saveConversation]);
+  }, [activeProfileId, activeThreadId, saveConversation]);
+
+  // Re-fetches memories from Cloud Firestore without deleting active records
+  const refreshMemoriesFromCloud = useCallback(async () => {
+    if (!currentUser?.uid) return;
+    try {
+      const profileIds = profiles.map((p) => p.id);
+      const cloudMemories = await fetchCloudMemories(currentUser.uid, profileIds);
+
+      if (cloudMemories.length > 0) {
+        setMemories((prev) => {
+          const map = new Map<string, MemoryItem>();
+          // Preserve all existing records in active state
+          for (const m of prev) {
+            map.set(m.id, m);
+          }
+          // Merge in cloud memories
+          for (const cm of cloudMemories) {
+            map.set(cm.id, cm);
+          }
+          return Array.from(map.values());
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to refresh memories from cloud:', err);
+    }
+  }, [currentUser, profiles]);
 
   const exportMemoriesJson = useCallback((target: 'current' | 'all' = 'current') => {
     const exportData = target === 'current'
@@ -418,7 +659,7 @@ export function usePersonaManager() {
           profile: activePersona.name,
           profileId: activePersona.id,
           exportedAt: new Date().toISOString(),
-          memories: memories.filter((m) => m.personaId === activePersona.id || m.personaId === 'global')
+          memories: memories.filter((m) => m.personaId === activePersona.id)
         }
       : {
           app: 'Memento',
@@ -440,49 +681,60 @@ export function usePersonaManager() {
   const importMemoriesJson = useCallback(async (file: File): Promise<{ success: boolean; count?: number; error?: string }> => {
     try {
       const text = await file.text();
-      const validation = validateAndParseMemoryJson(text);
+      const validation = validateAndParseMemoryJson(text, activeProfileId || undefined);
       if (!validation.success || !validation.data) {
         return { success: false, error: validation.error || 'Failed to parse JSON file' };
       }
 
-      const importedItems = validation.data.map((item) => ({
+      // Reassign every imported item's personaId to the active profile ID and give fresh unique ID
+      const targetId = activeProfileId || DEFAULT_INITIAL_PROFILE.id;
+      const importedItems: MemoryItem[] = validation.data.map((item) => ({
         ...item,
-        personaId: activeProfileId || item.personaId
+        id: `mem_imp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        personaId: targetId
       }));
 
-      setMemories((prev) => {
-        const existingIds = new Set(prev.map((m) => m.id));
-        const newUnique = importedItems.filter((m) => !existingIds.has(m.id));
-        return [...newUnique, ...prev];
-      });
+      setMemories((prev) => [...importedItems, ...prev]);
+
+      if (currentUser?.uid) {
+        for (const item of importedItems) {
+          saveMemoryDoc(currentUser.uid, item).catch((e) =>
+            console.warn('Failed to persist imported memory to Firestore:', e)
+          );
+        }
+      }
 
       return { success: true, count: importedItems.length };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
-  }, [activeProfileId]);
+  }, [activeProfileId, currentUser]);
 
   const resetMemoriesToDefault = useCallback(() => {
     if (activeProfileId) {
+      const toDelete = memories.filter((m) => m.personaId === activeProfileId);
       setMemories((prev) => prev.filter((m) => m.personaId !== activeProfileId));
-    } else {
-      setMemories([]);
+      if (currentUser?.uid) {
+        for (const m of toDelete) {
+          deleteMemoryDoc(currentUser.uid, m).catch((e) => console.warn(e));
+        }
+      }
     }
-  }, [activeProfileId]);
+  }, [activeProfileId, memories, currentUser]);
 
   const sendMessage = useCallback(async (userContent: string) => {
     if (!userContent.trim() || isSending || !activeProfileId) return;
 
     // Check if demo quota is exhausted before proceeding
-    if (userQuota.limitReached) {
+    if (userQuota.limitReached && !settings.apiKey && !settings.geminiApiKey) {
       const limitMsg: ChatMessage = {
         id: `ast_limit_${Date.now()}`,
         personaId: activeProfileId,
         role: 'assistant',
-        content: `⚠️ Demo limit reached (${userQuota.maxMessages}/${userQuota.maxMessages} messages used). Thank you for testing Memento!`,
+        content: `⚠️ Demo limit reached (${userQuota.maxMessages}/${userQuota.maxMessages} messages used). Thank you for testing Memento! Enter your personal API key in BYOK settings to continue unlimited.`,
         timestamp: new Date().toISOString()
       };
-      saveConversation(activeProfileId, [...(conversations[activeProfileId] || []), limitMsg]);
+      saveConversation(activeProfileId, [...currentMessages, limitMsg], activeThreadId);
       return;
     }
 
@@ -496,30 +748,39 @@ export function usePersonaManager() {
       timestamp: new Date().toISOString()
     };
 
-    const updatedWithUser = [...(conversations[activeProfileId] || []), userMsg];
-    saveConversation(activeProfileId, updatedWithUser);
+    const activeThread = activeProfileThreads.find((t) => t.id === activeThreadId);
+    const isFirstMessage = (activeThread?.messages.length || 0) === 0;
+    let threadTitle = activeThread?.title;
+    if (isFirstMessage && (!threadTitle || threadTitle === 'Main Chat' || threadTitle === 'New Chat')) {
+      threadTitle = trimmed.length > 28 ? trimmed.slice(0, 28) + '...' : trimmed;
+    }
+
+    const updatedWithUser = [...currentMessages, userMsg];
+    saveConversation(activeProfileId, updatedWithUser, activeThreadId, threadTitle);
 
     setIsSending(true);
     setStreamingText('');
 
     const injectedMemories = getMemoriesForPersona(
       memories,
-      activeProfileId,
-      settings.linkGlobalMemory
+      activeProfileId
     );
     const appliedMemoryTitles = injectedMemories.map((m) => m.content);
 
     try {
       let accumulatedStreaming = '';
 
+      const effectiveApiKey = settings.apiKey || settings.geminiApiKey || '';
+
       const result = await sendChatMessage({
         persona: activePersona,
         userMessage: trimmed,
         activeMemories: injectedMemories,
-        apiKey: settings.geminiApiKey,
+        apiKey: effectiveApiKey,
         model: settings.model,
-        linkGlobal: settings.linkGlobalMemory,
+        linkGlobal: false,
         history: updatedWithUser.map((m) => ({ role: m.role, content: m.content })),
+        useConversationHistory: settings.useConversationHistory ?? false,
         onStreamChunk: (chunk) => {
           accumulatedStreaming += chunk;
           setStreamingText(accumulatedStreaming);
@@ -528,8 +789,7 @@ export function usePersonaManager() {
 
       const localSystemPrompt = buildContextPrompt(
         activePersona,
-        injectedMemories,
-        settings.linkGlobalMemory
+        injectedMemories
       );
 
       const effectiveSystemInstruction = result.systemInstruction || localSystemPrompt;
@@ -550,15 +810,16 @@ export function usePersonaManager() {
           userPrompt: trimmed,
           systemInstruction: effectiveSystemInstruction,
           injectedMemories: appliedMemoryTitles,
-          historyCount: updatedWithUser.length
+          historyCount: (settings.useConversationHistory ?? false) ? updatedWithUser.length : 1,
+          useConversationHistory: settings.useConversationHistory ?? false
         }
       };
 
       const finalMessages = [...updatedWithUser, assistantMsg];
-      saveConversation(activeProfileId, finalMessages);
+      saveConversation(activeProfileId, finalMessages, activeThreadId, threadTitle);
       refreshUserQuota();
 
-      // Option B: Background Automatic AI Fact Extraction
+      // Background Automatic AI Fact Extraction
       const currentProfileId = activeProfileId;
       const currentProfileName = activeProfile?.name || 'Current Profile';
       (async () => {
@@ -567,23 +828,61 @@ export function usePersonaManager() {
             userMessage: trimmed,
             assistantResponse: result.text,
             existingMemories: memories
-              .filter((m) => m.personaId === currentProfileId || m.personaId === 'global')
+              .filter((m) => m.personaId === currentProfileId)
               .map((m) => m.content),
-            apiKey: settings.geminiApiKey
+            apiKey: effectiveApiKey
           });
 
           if (extracted && extracted.length > 0) {
-            const newMemories: MemoryItem[] = extracted.map((fact) => ({
-              id: `mem_auto_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-              personaId: currentProfileId,
-              category: fact.category || 'fact',
-              content: fact.content,
-              isPinned: false,
-              tags: [...(fact.tags || []), 'auto-learned'],
-              createdAt: new Date().toISOString()
-            }));
+            setMemories((prev) => {
+              const currentMemories = [...prev];
+              const newlyCreated: MemoryItem[] = [];
 
-            setMemories((prev) => [...newMemories, ...prev]);
+              for (const fact of extracted) {
+                // If fact specifies a superseding replacement of an existing memory
+                if (fact.replacesContent) {
+                  const targetIndex = currentMemories.findIndex(
+                    (m) =>
+                      m.personaId === currentProfileId &&
+                      (m.content.toLowerCase().includes(fact.replacesContent!.toLowerCase().trim()) ||
+                       fact.replacesContent!.toLowerCase().trim().includes(m.content.toLowerCase()))
+                  );
+
+                  if (targetIndex !== -1) {
+                    const updatedItem: MemoryItem = {
+                      ...currentMemories[targetIndex],
+                      content: fact.content,
+                      category: fact.category || currentMemories[targetIndex].category,
+                      tags: [...(fact.tags || []), 'auto-learned', 'updated'],
+                      updatedAt: new Date().toISOString()
+                    };
+                    currentMemories[targetIndex] = updatedItem;
+                    if (currentUser?.uid) {
+                      saveMemoryDoc(currentUser.uid, updatedItem).catch((e) => console.warn(e));
+                    }
+                    continue;
+                  }
+                }
+
+                // If not replacing or target not found, append as new memory
+                const newMem: MemoryItem = {
+                  id: `mem_auto_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+                  personaId: currentProfileId,
+                  category: fact.category || 'fact',
+                  content: fact.content,
+                  isPinned: false,
+                  tags: [...(fact.tags || []), 'auto-learned'],
+                  createdAt: new Date().toISOString()
+                };
+                newlyCreated.push(newMem);
+                if (currentUser?.uid) {
+                  saveMemoryDoc(currentUser.uid, newMem).catch((e) => console.warn(e));
+                }
+              }
+
+              return [...newlyCreated, ...currentMemories];
+            });
+
             setAutoLearnedNotice({
               profileName: currentProfileName,
               facts: extracted
@@ -611,16 +910,21 @@ export function usePersonaManager() {
   }, [
     activeProfileId,
     activePersona,
-    conversations,
+    currentMessages,
+    activeProfileThreads,
+    activeThreadId,
     isSending,
     memories,
     saveConversation,
+    settings.apiKey,
     settings.geminiApiKey,
-    settings.linkGlobalMemory,
     settings.model,
+    settings.useConversationHistory,
     userQuota.limitReached,
     userQuota.maxMessages,
-    refreshUserQuota
+    refreshUserQuota,
+    currentUser,
+    activeProfile?.name
   ]);
 
   return {
@@ -644,9 +948,15 @@ export function usePersonaManager() {
     exportMemoriesJson,
     importMemoriesJson,
     resetMemoriesToDefault,
+    refreshMemoriesFromCloud,
     settings,
     updateSettings,
     messages: currentMessages,
+    threads: activeProfileThreads,
+    activeThreadId,
+    selectThread,
+    createThread,
+    deleteThread,
     sendMessage,
     clearCurrentChat,
     isSending,
@@ -662,6 +972,9 @@ export function usePersonaManager() {
     userQuota,
     refreshUserQuota,
     autoLearnedNotice,
-    clearAutoLearnedNotice
+    clearAutoLearnedNotice,
+    isSyncingData,
+    availableModels,
+    loadModels
   };
 }
