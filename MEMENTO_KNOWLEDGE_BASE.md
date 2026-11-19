@@ -1,8 +1,8 @@
-# Memento AI — Baseline Knowledge Base & Architectural Reference (v2.0.0)
+# Memento AI — Baseline Knowledge Base & Architectural Reference (v2.1.0)
 > **Document Status:** Complete & Current  
 > **Target Audience:** Future AI Agents, Engineering Onboarding, System Architects  
-> **Release Version:** Memento v2.0.0  
-> **Last Verified:** November 17, 2026 (v2.0.0 Stable Release: Firestore Sync, Pure Memento Mode, BYOK Multi-Provider, Split Conversations & Wide UI)  
+> **Release Version:** Memento v2.1.0  
+> **Last Verified:** November 19, 2026 (v2.1.0 Final V2 Production Release: Cloud Run + Firebase Hosting Architecture, Backend Security Hardening, Strict Profile Isolation, Legal Docs & 18+ Sign-Up Consent Gate)  
 > **Working Directory:** `c:\Users\Arman\antigravity\Memento-AI`  
 
 ---
@@ -11,12 +11,13 @@
 
 ### Git Baseline
 * **Active Branch:** `main` (Synchronized with `origin/main` at `https://github.com/AndheraYoddha/MementoGit.git`)
-* **Milestone:** Memento v2.0.0 (Firestore Cloud Sync, Pure Memento Mode, BYOK Multi-Provider & Responsive UI Overhaul)
-* **Release Tag:** `v2.0.0`
+* **Milestone:** Memento v2.1.0 (Final V2 Production Release: Cloud Run Asia-South1 + Firebase Hosting, Backend Security Hardening, Strict Profile Isolation, Legal Docs & 18+ Sign-Up Gate)
+* **Release Tag:** `v2.1.0`
 * **Status:** Zero compilation or lint errors (`npm run lint`), all 17 unit tests passing (`npx tsx src/lib/personaLogic.test.ts`), and production bundle builds cleanly (`npm run build`).
 
 ### Active Dependencies (`package.json`)
 * **Core Runtime Dependencies:**
+  * `@google-cloud/firestore`: `^9.4.1` (Explicit Google Cloud Firestore SDK for Cloud Run runtime)
   * `@google/genai`: `^2.4.0` (Official Google Gen AI SDK for Node.js / Gemini API)
   * `@tailwindcss/vite`: `^4.3.3` (Tailwind CSS v4 Vite integration)
   * `@vitejs/plugin-react`: `^6.1.1` (React 19 JSX / Fast Refresh plugin)
@@ -28,6 +29,7 @@
   * `motion`: `^12.23.24` (Motion / animation library)
   * `react`: `^19.0.1` (React 19 UI library)
   * `react-dom`: `^19.0.1` (DOM renderer for React 19)
+  * `tsx`: `^4.21.0` (TypeScript Node execution engine)
   * `vite`: `^8.3.0` (Frontend dev server & asset bundler)
   * `ws`: `^8.22.0` (WebSocket server for Gemini Live API audio streaming)
 * **Development Dependencies:**
@@ -37,12 +39,10 @@
   * `@types/react-dom`: `^19.3.0`
   * `@types/ws`: `^8.18.2`
   * `autoprefixer`: `^10.4.21`
-  * `esbuild`: `^0.25.0`
   * `tailwindcss`: `^4.3.3`
-  * `tsx`: `^4.21.0` (TypeScript Node execution engine)
   * `typescript`: `^7.0.2` (TypeScript compiler)
 
-### Environment Variable Schema
+### Environment Variable Schema (Names & Purposes Only — Zero Plaintext Secrets)
 
 | Environment Variable Key | Scope | Purpose |
 | :--- | :--- | :--- |
@@ -53,11 +53,12 @@
 | `VITE_FIREBASE_STORAGE_BUCKET` | Client (`src/lib/firebaseConfig.ts`) | Cloud Storage bucket URL (`memento-7d7c1.firebasestorage.app`) |
 | `VITE_FIREBASE_MESSAGING_SENDER_ID`| Client (`src/lib/firebaseConfig.ts`)| FCM sender ID |
 | `VITE_FIREBASE_APP_ID` | Client (`src/lib/firebaseConfig.ts`) | Web App ID registered in Firebase Console |
-| `VITE_FIREBASE_MEASUREMENT_ID` | Client (`src/lib/firebaseConfig.ts`) | Google Analytics measurement ID (`G-XXXXXXXXXX`) |
+| `VITE_FIREBASE_MEASUREMENT_ID` | Client (`src/lib/firebaseConfig.ts`) | Google Analytics measurement ID |
 | `FIREBASE_SERVICE_ACCOUNT_PATH` | Server (`server.ts`) | Filesystem path to `firebase-service-account.json` for Firebase Admin |
 | `MAX_DEMO_MESSAGES` | Server (`server.ts`) | Maximum lifetime messages allowed per user before requiring BYOK (set to `50`) |
-| `PORT` | Server (`server.ts`) | Local HTTP listening port (defaults to `3000`) |
+| `PORT` | Server (`server.ts`) | Local / Cloud Run HTTP listening port (defaults to `3000` or Cloud Run `PORT`) |
 | `NODE_ENV` | Server & Vite | Runtime environment (`development` vs `production`) |
+| `DISABLE_HMR` | Server & Vite | Optional flag to disable Vite Hot Module Replacement in containerized setups |
 
 ---
 
@@ -65,33 +66,38 @@
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ BROWSER CLIENT (React 19 + Vite 8 PWA)                                                 │
+│ FIREBASE HOSTING (Client SPA: https://memento-7d7c1.web.app)                           │
+│ React 19 + Vite 8 PWA                                                                  │
 │                                                                                        │
-│  State & Persistence Architecture:                                                     │
+│  State, Routes & Consent Architecture:                                                 │
+│   • Public /terms & /privacy: Standalone unauthenticated legal document routes         │
+│   • Mandatory 18+ Sign-up Gate: Legal consent required before account creation/OAuth   │
 │   • isSyncingData: Loading gate on auth change preventing empty-fact flash after SSO    │
-│   • One-Time Migration: Automatically moves legacy localStorage items to Cloud Firestore│
-│   • Optimistic UI Updates: In-memory React state mirrors Firestore updates instantly   │
 │   • Pure Memento Mode: useConversationHistory defaults to false (zero ghost memories)  │
+│   • Strict Profile Isolation: All memory views filtered strictly by personaId          │
 │                                                                                        │
 │  Firebase Client Auth & Firestore SDK:                                                 │
 │   • signInWithPopup / signInWithRedirect via GoogleAuthProvider                        │
 │   • Real-time token exchange via getCurrentIdToken() (Authorization: Bearer <idToken>) │
 │   • Client Firestore SDK operations via src/lib/firestoreSync.ts                       │
 └───────────────────────────────────────────┬────────────────────────────────────────────┘
-                                            │ HTTP / Server-Sent Events (SSE)
-                                            │ Header: Authorization: Bearer <idToken>
+                                            │ HTTPS / WSS API Requests
+                                            │ Bearer <idToken> & WebSocket ?token=<idToken>
                                             ▼
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ EXPRESS BACKEND (server.ts - Port 3000)                                                │
+│ CLOUD RUN BACKEND (memento-api in asia-south1)                                         │
+│ Express 4 + TypeScript Engine (server.ts)                                              │
 │                                                                                        │
-│  Security & Guardrails:                                                                │
-│   • verifyAuthToken: Decodes Firebase ID Token via firebase-admin.auth().verifyIdToken │
+│  Security Hardening & Guardrails:                                                      │
+│   • Strict CORS Allowlist: memento-7d7c1.web.app, memento-7d7c1.firebaseapp.com, etc.  │
+│   • WebSocket Auth Gate: /api/live verified via adminAuth.verifyIdToken(?token)        │
+│   • Atomic Quota Reservation: Firestore transaction on users/{uid}.messageCount        │
+│   • Defensive Headers: X-Content-Type-Options, X-Frame-Options, Referrer-Policy        │
 │   • Sliding-window rate limiters (30 req/min for chat & fact extraction)               │
-│   • COOP deliberately omitted to allow Firebase Auth postMessage popup communication   │
 │                                                                                        │
 │  Endpoints:                                                                            │
 │   • GET /api/status: Returns server health, messageCount, maxMessages (50)             │
-│   • POST /api/models: Live dynamic Gemini model discovery (generateContent filtered)   │
+│   • POST /api/models: Live dynamic Gemini model discovery (strictly BYOK-gated)        │
 │   • POST /api/chat: Pure Memento Mode streaming SSE; plain-text output directive       │
 │   • POST /api/extract-facts: Background extraction with superseding fact upserts       │
 │   • GET /api/sync & POST /api/sync: Admin SDK cloud synchronization fallbacks          │
@@ -117,30 +123,34 @@
 ```
 
 ### Boundary Guarantees
-1. **Zero Ghost Memory (Pure Memento Mode):**
+1. **Production Infrastructure Topography:**
+   - Client is served globally via Firebase Hosting at `https://memento-7d7c1.web.app` (alias `https://memento-7d7c1.firebaseapp.com`).
+   - Server runtime operates as a managed Cloud Run container (`memento-api`) in Google Cloud region `asia-south1`.
+2. **Backend Security Hardening:**
+   - **Strict CORS Allowlist:** Requests from unapproved origins are blocked. Only `https://memento-7d7c1.web.app`, `https://memento-7d7c1.firebaseapp.com`, and local development origins (`http://localhost:3000`, `http://localhost:5173`) are permitted.
+   - **WebSocket Authentication Gate:** The `/api/live` endpoint extracts `?token=<idToken>` from the upgrade request and verifies it with `adminAuth.verifyIdToken()`. Unauthenticated socket connections are destroyed immediately with `HTTP 401 Unauthorized`.
+   - **Atomic Quota Transaction:** User message increments are executed inside an atomic Firestore transaction (`adminDb.runTransaction`), eliminating TOCTOU (Time-of-Check to Time-of-Use) race conditions and strictly preventing demo quota bypasses.
+3. **Zero Ghost Memory (Pure Memento Mode):**
    - By default (`useConversationHistory: false`), chat generation passes **only** the active profile's Memento facts inside `systemInstruction` along with the user's current prompt.
    - Prior conversation turns are never fed into Gemini, guaranteeing that deleted facts or temporary constraints (e.g. "respond in under 50 words") never bleed into future turns.
-2. **Strict Profile Isolation (Zero Cross-Profile Leakage):**
+4. **Strict Profile Isolation (Zero Cross-Profile Leakage):**
    - Global shared memory merging has been completely deprecated and removed from the active prompt pipeline and UI.
    - Every profile context strictly partitions memories by `m.personaId === activeProfileId`.
    - Prompt templates contain zero hardcoded example names (e.g., historical conflict resolution examples mentioning "Tom" were permanently eliminated), preventing hallucinations or identity confusion across profiles.
-3. **Strict BYOK Model Catalog Gating:**
+5. **Strict BYOK Model Catalog Gating:**
    - When no custom user API key is provided, the model selector is strictly locked to `Default (gemini-3.1-flash-lite)`.
    - `POST /api/models` strictly requires the caller to provide their custom API key in the request body; the server never falls back to server-side `GEMINI_API_KEY` for model enumeration.
    - The full Gemini model catalog unlocks only after a valid user API key is entered and verified.
-4. **Left-Hand Sticky Conversations Rail & Independent Scrolling:**
+6. **Automatic AI Fact Extraction & Superseding Upserts:**
+   - `/api/extract-facts` runs asynchronously in the background, analyzing user turns to detect permanent user facts, preferences, and constraints.
+   - Newly discovered facts are compared against existing profile memories.
+   - When a fact updates or supersedes an older attribute (e.g. name change or changed preference), `replacesContent` is set, updating the existing memory document in Firestore instead of creating conflicting duplicate records.
+7. **Legal Compliance & 18+ Sign-Up Gate:**
+   - Standalone `/terms` and `/privacy` public routes accessible without signing in.
+   - A mandatory consent checkbox in `Login.tsx` ("I confirm that I am at least 18 years of age and agree to Memento's Terms of Service and Privacy Policy") prevents both email/password registration and Google OAuth sign-in until explicitly acknowledged.
+8. **Left-Hand Sticky Conversations Rail & Independent Scrolling:**
    - The Conversations / Threads sidebar and `+ New Chat` button are located on the left side of `ChatWorkspace.tsx`.
    - The left sidebar and the main message feed use independent `overflow-y-auto` scroll containers within a fixed viewport height (`h-[calc(100vh-3.5rem)]`), ensuring that `+ New Chat` and thread switching remain permanently pinned and accessible.
-5. **Fact Upserts & Deduplication:**
-   - `/api/extract-facts` compares newly extracted facts against existing profile memories.
-   - When a fact updates or supersedes an older attribute (e.g. name change or changed preference), `replacesContent` is set, updating the existing memory document in Firestore instead of creating conflicting duplicate records.
-6. **Natural Plain-Text Output:**
-   - Assistant prompts instruct the model to respond in clean, natural plain text without raw Markdown symbols (`###`, `**`, backticks).
-   - `stripMarkdown()` in `ChatWorkspace.tsx` cleans any stray syntax in assistant chat bubbles, while preserving complete formatted markdown and prompt envelopes inside `DevInspectorModal.tsx`.
-7. **BYOK Status & Key Isolation:**
-   - Header badge shows muted gray `API: Default (Demo)` when using the server demo key.
-   - Header badge shows green `BYOK: Active` **only** when the user provides their own API key.
-   - User keys are stored locally and sent as authorization overrides for inference; they are never persisted server-side.
 
 ---
 
@@ -148,12 +158,14 @@
 
 ### Server Tier
 * **`server.ts`**
-  * HTTP server, Firebase Admin verification, rate limiting, and Gemini LLM gateway.
+  * HTTP server, Cloud Run production host, Firebase Admin verification, rate limiting, and Gemini LLM gateway.
+  * Defensive HTTP security headers & strict CORS allowlist restricting cross-origin access.
   * `GET /api/status`: Hydrates initial user message quota directly from Firestore `users/{uid}.messageCount` (default `maxMessages: 50`).
   * `POST /api/models`: Dynamic model enumeration. Requires `apiKey` in request body; returns strictly locked default model `Default (gemini-3.1-flash-lite)` if empty, preventing unauthorized model discovery. Returns clean metadata placeholders for `claude`, `gpt`, `grok`, and `kimi`.
-  * `POST /api/chat`: Pure Memento Mode streaming SSE; uses only current prompt and active profile Memento facts when `useConversationHistory: false`.
-  * `POST /api/extract-facts`: Extracts new facts and tags superseding replacements with `replacesContent`.
+  * `POST /api/chat`: Pure Memento Mode streaming SSE; uses only current prompt and active profile Memento facts when `useConversationHistory: false`. Employs atomic Firestore transaction for demo quota reservation.
+  * `POST /api/extract-facts`: Background fact extraction with superseding fact upserts (`replacesContent`).
   * `POST /api/sync` and `GET /api/sync`: Admin SDK cloud sync endpoints.
+  * `WS /api/live`: Real-time Gemini Live bidirectional audio WebSocket stream protected by mandatory `?token=<idToken>` verification.
 
 ### Cloud Firestore Sync Engine
 * **`src/lib/firestoreSync.ts`**
@@ -182,7 +194,19 @@
     * `stripMarkdown(text)`: Cleans headers, bold/italics, backticks, and blockquotes for clean chat bubble display.
     * `sanitizeText(str)`: Defensive XSS sanitizer.
 
-### UI Components
+### UI Components & Routes
+* **`src/App.tsx`**
+  * Root application shell.
+  * Listens for Firebase Auth state changes and manages top-level application view modes.
+  * Handles public routing for `/terms` and `/privacy`, rendering `LegalDocs` in full-page mode even for unauthenticated visitors.
+* **`src/components/LegalDocs.tsx`**
+  * Comprehensive legal and compliance documentation view for Terms of Service and Privacy Policy.
+  * Supports standalone full-page view mode (`/terms`, `/privacy`) and embedded modal view mode.
+  * Features tabbed navigation, print triggers, PDF/text downloads, and complete legal disclosures (age restrictions, AI disclaimers, data retention, BYOK keys).
+* **`src/components/Login.tsx`**
+  * Secure authentication portal with Google OAuth popup & redirect fallback, and email/password sign-in/sign-up.
+  * Enforces mandatory 18+ age verification and Terms/Privacy acceptance checkbox before sign-up or Google OAuth authentication can proceed.
+  * Includes password reset dialog and deep links to inspect legal documentation.
 * **`src/components/Header.tsx`**
   * Fully responsive on mobile portrait (`< 640px`): logo, active profile pill, quota pill (`Demo: X/50`), and compact mobile menu trigger (`☰`).
   * Secondary actions (`Switch Profile`, `BYOK Status`, `Install App`, `Settings`, `Sign Out`) fold cleanly into mobile drawer.
@@ -336,7 +360,7 @@ All 8 known alpha issues identified in previous baselines have been fully addres
 
 ## 7. Targeted Architectural Fixes (Post-Alpha Overhaul)
 
-Four critical post-alpha architectural refinements were completed and verified:
+Five critical post-alpha architectural refinements were completed and verified:
 
 1. **Strict BYOK Model Gating (`server.ts`, `BYOKModal.tsx`, `usePersonaManager.ts`):**
    * Default state strictly locks model selection to `Default (gemini-3.1-flash-lite)` as read-only.
@@ -356,3 +380,27 @@ Four critical post-alpha architectural refinements were completed and verified:
    * Replaced constricting `max-w-2xl` / `max-w-3xl` limits with `w-full max-w-6xl mx-auto px-4 sm:px-8` across the chat messages feed, dynamic starter prompts, and bottom-pinned input bar.
    * Scaled assistant and streaming bubbles up to `max-w-[95%] sm:max-w-5xl` for clean presentation of code blocks and technical responses without artificial line wrapping.
    * Grouped `Chats (X)` and `+ New Chat` side-by-side on the left in the sub-header bar (`flex items-center gap-2`), followed by a subtle vertical divider and active profile/thread breadcrumbs.
+
+---
+
+## 8. Final V2 Production Checkpoint (v2.1.0 Release)
+
+The finalized V2 release snapshot (`v2.1.0`) completes all production architecture milestones for Memento:
+
+1. **Dual Cloud Deployment Topology:**
+   * **Frontend:** Deployed to Firebase Hosting (`https://memento-7d7c1.web.app`, alias `https://memento-7d7c1.firebaseapp.com`), delivering high-speed global static asset distribution with instant client-side routing.
+   * **Backend:** Containerized Express/TypeScript service deployed to Google Cloud Run (`memento-api`) in `asia-south1`, providing auto-scaling HTTP endpoints and real-time WebSocket streaming.
+2. **Comprehensive Backend Security Hardening:**
+   * **Strict CORS Allowlist:** Restricts incoming browser requests strictly to authorized production domains (`https://memento-7d7c1.web.app`, `https://memento-7d7c1.firebaseapp.com`) and local development ports.
+   * **WebSocket Auth Gate (`/api/live`):** Mandates Firebase ID token verification passed via `?token=<idToken>` query parameter prior to socket upgrade (`adminAuth.verifyIdToken()`). Unauthenticated connections are destroyed with `401 Unauthorized`.
+   * **Atomic Quota Reservation (`/api/chat`):** Implemented atomic Firestore transactions (`adminDb.runTransaction`) to check and reserve demo quota slots, eliminating TOCTOU race conditions and preventing quota bypass under concurrency.
+3. **Strict Per-Profile Memory Isolation & Fact Extraction:**
+   * **Memory Partitioning:** Guaranteed complete isolation with `personaId` partitioning across all database reads, UI rendering, and LLM prompt envelopes.
+   * **Pure Memento Mode:** Chat inference operates with `useConversationHistory: false` by default, injecting only validated profile facts into `systemInstruction` to guarantee zero cross-turn ghost memory.
+   * **Automatic Fact Extraction:** Background analysis (`/api/extract-facts`) continuously extracts user facts, updating and superseding prior records via `replacesContent` without duplicating memories.
+4. **Public Legal Documentation & Mandatory 18+ Sign-Up Gate:**
+   * **Standalone Public Routes:** `/terms` and `/privacy` are accessible as public standalone routes without requiring authentication, deep-linkable from any browser.
+   * **18+ Sign-Up Gate:** `Login.tsx` enforces an unchecked-by-default legal consent gate ("I confirm that I am at least 18 years of age and agree to Memento's Terms of Service and Privacy Policy"). Both email/password creation and Google OAuth sign-in are blocked until this consent is explicitly confirmed.
+5. **Secret Safety & Hygiene:**
+   * All API keys, Firebase service account credentials (`firebase-service-account.json`), and `.env` files are strictly excluded via `.gitignore`.
+   * Environment variable documentation lists key names and operational roles exclusively—zero private values are committed or exposed.

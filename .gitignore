@@ -10,3 +10,4 @@ coverage/
 firebase-service-account.json
 tools/
 *.exe
+.firebase/
