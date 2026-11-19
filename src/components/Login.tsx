@@ -42,6 +42,7 @@ import {
   setStoredMockUser,
   type AppUser
 } from '../lib/firebaseConfig';
+import { LegalDocs, type LegalDocTab } from './LegalDocs';
 
 interface LoginProps {
   onLoginSuccess: (user: AppUser) => void;
@@ -57,6 +58,10 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   const [isLoadingEmail, setIsLoadingEmail] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  // Mandatory 18+ and Legal Documents Consent State (Unchecked by default)
+  const [hasConsented, setHasConsented] = useState(false);
+  const [legalDocModal, setLegalDocModal] = useState<LegalDocTab | null>(null);
 
   // Forgot password modal state
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
@@ -95,6 +100,12 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   // Google Sign-In Handler (Popup)
   const handleGoogleSignIn = async () => {
     clearMessages();
+
+    if (!hasConsented) {
+      setErrorMessage("Please confirm you are 18 or older and agree to Memento's Terms of Service and Privacy Policy to continue with Google.");
+      return;
+    }
+
     setIsLoadingGoogle(true);
 
     if (!auth || !googleProvider) {
@@ -139,6 +150,12 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   // Google Sign-In via Full-Page Redirect (Fallback when popups or third-party cookies are blocked)
   const handleGoogleRedirectSignIn = async () => {
     clearMessages();
+
+    if (!hasConsented) {
+      setErrorMessage("Please confirm you are 18 or older and agree to Memento's Terms of Service and Privacy Policy to continue with Google.");
+      return;
+    }
+
     setIsLoadingGoogle(true);
 
     if (!auth || !googleProvider) {
@@ -166,6 +183,11 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     clearMessages();
+
+    if (isSignUp && !hasConsented) {
+      setErrorMessage("Please confirm you are 18 or older and agree to Memento's Terms of Service and Privacy Policy to create an account.");
+      return;
+    }
 
     if (!email.trim() || !password.trim()) {
       setErrorMessage('Please enter both email and password.');
@@ -326,6 +348,50 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
             </div>
           )}
 
+          {/* Mandatory 18+ & Legal Terms Consent Gate */}
+          <div className="mb-4 p-3 rounded-xl bg-gray-50/90 border border-gray-200/90 text-left">
+            <label className="flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hasConsented}
+                onChange={(e) => {
+                  setHasConsented(e.target.checked);
+                  if (e.target.checked && errorMessage?.includes('Terms of Service')) {
+                    setErrorMessage(null);
+                  }
+                }}
+                className="mt-0.5 h-4 w-4 rounded border-gray-300 text-gray-900 focus:ring-gray-900 cursor-pointer shrink-0 accent-gray-900"
+              />
+              <span className="text-xs text-gray-700 leading-snug">
+                I confirm I am 18 or older and agree to Memento's{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setLegalDocModal('terms');
+                  }}
+                  className="font-medium text-gray-900 underline underline-offset-2 hover:text-black cursor-pointer"
+                >
+                  Terms of Service
+                </button>{' '}
+                and{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setLegalDocModal('privacy');
+                  }}
+                  className="font-medium text-gray-900 underline underline-offset-2 hover:text-black cursor-pointer"
+                >
+                  Privacy Policy
+                </button>
+                .
+              </span>
+            </label>
+          </div>
+
           {/* 2. Primary Action: Google Sign-In Button */}
           <div className="space-y-3">
             <button
@@ -482,7 +548,23 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
           </div>
 
           <p className="text-[11px] text-gray-400 text-center leading-normal pt-6 border-t border-gray-200 mt-6">
-            By signing in, you agree to Memento's Terms of Service and Privacy Policy.
+            By signing in, you agree to Memento's{' '}
+            <button
+              type="button"
+              onClick={() => setLegalDocModal('terms')}
+              className="font-medium underline hover:text-gray-700 cursor-pointer"
+            >
+              Terms of Service
+            </button>{' '}
+            and{' '}
+            <button
+              type="button"
+              onClick={() => setLegalDocModal('privacy')}
+              className="font-medium underline hover:text-gray-700 cursor-pointer"
+            >
+              Privacy Policy
+            </button>
+            .
           </p>
         </div>
       </main>
@@ -498,6 +580,16 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
           <span>Isolated Multi-Persona Memory Engine</span>
         </div>
       </footer>
+
+      {/* Legal Documents Modal */}
+      {legalDocModal && (
+        <LegalDocs
+          initialTab={legalDocModal}
+          mode="modal"
+          onClose={() => setLegalDocModal(null)}
+          onTabChange={(tab) => setLegalDocModal(tab)}
+        />
+      )}
 
       {/* Forgot Password Modal */}
       {isForgotPasswordOpen && (

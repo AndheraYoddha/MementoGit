@@ -11,6 +11,7 @@ import { ChatWorkspace } from './components/ChatWorkspace';
 import { MemoryDrawer } from './components/MemoryDrawer';
 import { BYOKModal } from './components/BYOKModal';
 import { Login } from './components/Login';
+import { LegalDocs } from './components/LegalDocs';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   auth,
@@ -25,6 +26,20 @@ import { WifiOff } from 'lucide-react';
 export default function App() {
   const [currentUser, setCurrentUser] = useState<AppUser | null>(() => getStoredMockUser());
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [currentPath, setCurrentPath] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return window.location.pathname;
+    }
+    return '/';
+  });
+
+  useEffect(() => {
+    const handleLocationChange = () => {
+      setCurrentPath(window.location.pathname);
+    };
+    window.addEventListener('popstate', handleLocationChange);
+    return () => window.removeEventListener('popstate', handleLocationChange);
+  }, []);
 
   const {
     profiles,
@@ -115,6 +130,30 @@ export default function App() {
     setStoredMockUser(null);
     setCurrentUser(null);
   };
+
+  // Public standalone legal document routes (/terms & /privacy) without requiring login
+  const normalizedPath = currentPath.replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/terms' || normalizedPath === '/privacy') {
+    return (
+      <LegalDocs
+        initialTab={normalizedPath === '/privacy' ? 'privacy' : 'terms'}
+        mode="page"
+        onClose={() => {
+          if (typeof window !== 'undefined') {
+            window.history.pushState(null, '', '/');
+            setCurrentPath('/');
+          }
+        }}
+        onTabChange={(tab) => {
+          const nextPath = tab === 'privacy' ? '/privacy' : '/terms';
+          if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+            window.history.pushState(null, '', nextPath);
+            setCurrentPath(nextPath);
+          }
+        }}
+      />
+    );
+  }
 
   // If user is not authenticated, show the Login page
   if (!currentUser) {
