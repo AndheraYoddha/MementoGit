@@ -349,7 +349,7 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
           )}
 
           {/* Mandatory 18+ & Legal Terms Consent Gate */}
-          <div className="mb-4 p-3 rounded-xl bg-gray-50/90 border border-gray-200/90 text-left">
+          <div className="mb-4 p-3 rounded-xl bg-[#f7f7f8] border border-[#e5e5e5] text-left">
             <label className="flex items-start gap-2.5 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -360,9 +360,9 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
                     setErrorMessage(null);
                   }
                 }}
-                className="mt-0.5 h-4 w-4 rounded border-gray-300 text-gray-900 focus:ring-gray-900 cursor-pointer shrink-0 accent-gray-900"
+                className="mt-0.5 h-4 w-4 rounded border-gray-300 text-[#111827] focus:ring-[#111827] cursor-pointer shrink-0 accent-[#111827]"
               />
-              <span className="text-xs text-gray-700 leading-snug">
+              <span className="text-xs text-[#111827] leading-snug">
                 I confirm I am 18 or older and agree to Memento's{' '}
                 <button
                   type="button"
@@ -371,7 +371,7 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
                     e.stopPropagation();
                     setLegalDocModal('terms');
                   }}
-                  className="font-medium text-gray-900 underline underline-offset-2 hover:text-black cursor-pointer"
+                  className="font-semibold text-[#111827] underline underline-offset-2 hover:text-black cursor-pointer"
                 >
                   Terms of Service
                 </button>{' '}
@@ -383,7 +383,7 @@ export const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
                     e.stopPropagation();
                     setLegalDocModal('privacy');
                   }}
-                  className="font-medium text-gray-900 underline underline-offset-2 hover:text-black cursor-pointer"
+                  className="font-semibold text-[#111827] underline underline-offset-2 hover:text-black cursor-pointer"
                 >
                   Privacy Policy
                 </button>
