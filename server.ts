@@ -1,37 +1,53 @@
 /**
  * ============================================================================
- * Memento AI — Express Backend, Security Gateway & Gemini Streaming Engine
+ * Memento — Express Backend, Security Gateway & Multi-Provider Streaming Engine
+ * Tagline: "Re-live your memories through a different lens"
  * ============================================================================
  * 
  * Architecture Overview:
- * This server acts as the central security and orchestration gateway for Memento AI:
+ * This server acts as the central security, rate-limiting, and orchestration gateway:
  * 
- * 1. Express + Vite Middleware:
- *    - In development mode, Vite runs in middleware mode inside Express, enabling
- *      instant Hot Module Replacement (HMR) and Single Page App (SPA) serving on port 3000.
- *    - In production, it serves static pre-compiled assets from `dist/`.
+ * 1. Express + Vite Dual Mode:
+ *    - In development mode, Vite runs as Express middleware, enabling instant Hot Module
+ *      Replacement (HMR) and Single Page App (SPA) serving on port 3000 (with port 3001 fallback).
+ *    - In production (e.g. Google Cloud Run in asia-south1), it serves pre-compiled static assets from `dist/`.
  * 
- * 2. HTTP Security & CORS Hardening:
- *    - Emits defensive security headers (X-Content-Type-Options, X-Frame-Options, 
- *      Referrer-Policy, Cross-Origin-Opener-Policy) on every response.
- *    - Restricts CORS methods and headers while allowing Firebase Auth popups.
+ * 2. HTTP Security & Defensive Headers:
+ *    - Emits defensive headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`,
+ *      `Referrer-Policy: strict-origin-when-cross-origin`, `X-XSS-Protection: 1; mode=block`).
+ *    - Restricts CORS origins to Firebase Hosting (`memento-7d7c1.web.app`, `memento-7d7c1.firebaseapp.com`)
+ *      and local dev ports. Note: `Cross-Origin-Opener-Policy` is omitted intentionally so Firebase
+ *      Google Sign-In popups can postMessage back to window.opener.
  * 
- * 3. Rate-Limiting & Quota Bouncer (Cloud Firestore):
- *    - Validates Firebase ID tokens via `firebase-admin` Auth (`verifyIdToken`).
- *    - Tracks and enforces a hard 50-message demo cap per user (`users/{uid}.messageCount`).
- *    - Atomically increments message counts in Firestore using `FieldValue.increment(1)`.
+ * 3. Authentication & Atomic Quota Bouncer (Cloud Firestore):
+ *    - Validates cryptographically signed Firebase ID tokens via `firebase-admin` (`verifyIdToken`).
+ *    - Free-tier demo users are allocated 50 lifetime messages tracked at `users/{uid}.messageCount`.
+ *    - Atomic quota check and reservation are performed via `adminDb.runTransaction()` to prevent
+ *      Time-of-Check to Time-of-Use (TOCTOU) race conditions.
+ *    - On successful stream completion, the counter is atomically committed with `FieldValue.increment(1)`.
  *    - Rejects unauthenticated calls to protected routes with HTTP 401 Unauthorized.
  * 
- * 4. Gemini 2.5/3.1 Token Streaming (Server-Sent Events / SSE):
- *    - Assembles isolated profile memory context into `systemInstruction`.
- *    - Streams response chunks in real-time (`data: {"chunk": "..."}\n\n`).
- *    - Supports BYOK (Bring-Your-Own-Key) in-memory passthrough without storing or logging keys.
- *    - Implements an automated candidate model fallback with a 7-second race timeout.
+ * 4. Multi-Provider BYOK Routing (server/providerGateway.ts):
+ *    - Supports 6 LLM providers: `gemini`, `claude`, `gpt`, `grok`, `kimi`, and `custom` (OpenRouter,
+ *      DeepSeek, Groq, Together, local Ollama/vLLM).
+ *    - Dispatches non-Gemini providers directly to `server/providerGateway.ts` for UTF-8 line-buffered
+ *      Server-Sent Events (SSE) streaming.
+ *    - Authenticated proxy gate: Requires verified Firebase Auth (`verifyAuthToken`) even for BYOK requests
+ *      to ensure Cloud Run cannot be abused as an open proxy by anonymous actors.
+ *    - SSRF Guardrails: Validates `customBaseUrl` against private subnets (RFC-1918), link-local (169.254.*),
+ *      cloud metadata (`metadata.google.internal`), IPv6-mapped IPv4 (`::ffff:*`), and enforces `redirect: 'error'`.
  * 
- * 5. Background Automatic AI Fact Extraction (/api/extract-facts):
+ * 5. Gemini Streaming Engine & Automated Fallback:
+ *    - Injects isolated profile context into `systemInstruction`.
+ *    - Implements automated candidate model fallback (`gemini-2.5-flash`, `gemini-3.1-flash-lite`,
+ *      `gemini-1.5-flash`, `gemini-1.5-pro`) with a 7-second race timeout.
+ * 
+ * 6. Single-Call BYOK Fact Extraction (/api/extract-facts):
  *    - Asynchronously extracts permanent user facts, preferences, and constraints from chat.
- *    - Bounded and rate-limited; does NOT double-count against the user's 50-message demo quota.
- *    - Features an instant heuristic regex fallback if API limits occur.
+ *    - MEMENTO 1-CALL BILLING RULE: Fact extraction runs exclusively using Memento's server-side
+ *      `GEMINI_API_KEY`. User BYOK keys (Claude, OpenAI, Grok, etc.) are NEVER forwarded or billed
+ *      for background memory extraction.
+ *    - Does NOT decrement the user's 50-message demo quota.
  * ============================================================================
  */
 
@@ -46,8 +62,15 @@ import { GoogleGenAI, Modality, LiveServerMessage, ThinkingLevel } from '@google
 import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
-import { buildContextPrompt, generateSimulatedResponse, extractFactsHeuristic } from './src/lib/personaLogic';
-import { Persona, MemoryItem, ExtractedFact } from './src/types';
+import { buildContextPrompt, extractFactsHeuristic, parseJsonSafely } from './src/lib/personaLogic';
+import { Persona, MemoryItem, ExtractedFact, LLMProvider } from './src/types';
+import {
+  redactSecrets,
+  discoverProviderModels,
+  streamOpenAICompatibleChat,
+  streamAnthropicChat,
+  GatewayStreamParams
+} from './server/providerGateway';
 
 dotenv.config();
 
@@ -67,6 +90,7 @@ const CORS_ALLOWED_ORIGINS = new Set([
   'https://memento-7d7c1.web.app',
   'https://memento-7d7c1.firebaseapp.com',
   'http://localhost:3000',
+  'http://localhost:3001',
   'http://localhost:5173'
 ]);
 
@@ -163,9 +187,7 @@ const extractionRateLimiter = createRateLimiter({
  * Sanitizes log text to prevent API keys or credential tokens from leaking into logs.
  */
 function sanitizeLogText(msg: string): string {
-  return msg
-    .replace(/AIza[0-9A-Za-z-_]{35}/g, 'AIza...[REDACTED]')
-    .replace(/(?:key|token|secret)=([^\s&]+)/gi, '$1=[REDACTED]');
+  return redactSecrets(msg);
 }
 
 const apiKey = process.env.GEMINI_API_KEY || '';
@@ -265,7 +287,7 @@ app.get('/api/status', async (req, res) => {
   res.json({
     status: 'online',
     hasServerApiKey: Boolean(apiKey && apiKey.trim().length > 0),
-    model: 'gemini-3.8-flash',
+    model: 'gemini-3.5-flash-lite',
     firestoreActive: Boolean(adminDb),
     maxDemoMessages: MAX_DEMO_MESSAGES,
     maxMessages: MAX_DEMO_MESSAGES,
@@ -285,11 +307,11 @@ app.post('/api/models', async (req, res) => {
     return;
   }
 
-  const { provider = 'gemini', apiKey: userKey } = req.body || {};
+  const { provider = 'gemini', apiKey: userKey, customBaseUrl } = req.body || {};
   const hasUserKey = Boolean(userKey && typeof userKey === 'string' && userKey.trim().length > 0);
 
   if (provider === 'gemini') {
-    // Strictly lock model list when user has not entered their own BYOK key
+    // Strictly lock model list when user has not entered their own BYOK key (never fall back to process.env.GEMINI_API_KEY)
     if (!hasUserKey) {
       res.json({
         provider: 'gemini',
@@ -307,8 +329,16 @@ app.post('/api/models', async (req, res) => {
     try {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${userKey.trim()}`);
       if (!response.ok) {
-        throw new Error(`Google API returned status ${response.status}`);
+        const errJson = await response.json().catch(() => null);
+        const errMsg = errJson?.error?.message || `Google API returned status ${response.status}`;
+        res.status(response.status >= 400 && response.status < 500 ? response.status : 400).json({
+          error: errMsg,
+          provider: 'gemini',
+          models: []
+        });
+        return;
       }
+
       const data = await response.json();
       const rawModels: Array<{
         name: string;
@@ -317,8 +347,26 @@ app.post('/api/models', async (req, res) => {
         supportedGenerationMethods?: string[];
       }> = data.models || [];
 
+      // Exclude models that break Memento's systemInstruction text-chat stream
+      const EXCLUDED_PATTERNS = [
+        'gemma-',
+        'embedding',
+        'imagen',
+        'veo',
+        'tts',
+        'audio',
+        'robotics',
+        'aqa'
+      ];
+
       const filtered = rawModels
-        .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+        .filter((m) => {
+          if (!m.supportedGenerationMethods?.includes('generateContent')) {
+            return false;
+          }
+          const id = m.name.replace(/^models\//, '').toLowerCase();
+          return !EXCLUDED_PATTERNS.some((pattern) => id.includes(pattern));
+        })
         .map((m) => {
           const id = m.name.replace(/^models\//, '');
           return {
@@ -332,72 +380,49 @@ app.post('/api/models', async (req, res) => {
         provider: 'gemini',
         models: filtered.length > 0 ? filtered : [
           {
-            id: 'gemini-3.1-flash-lite',
-            name: 'Default (gemini-3.1-flash-lite)',
-            description: 'Built-in default model'
+            id: 'gemini-2.5-flash',
+            name: 'Default (gemini-2.5-flash)',
+            description: 'Standard chat model'
           }
         ]
       });
       return;
     } catch (err) {
-      console.warn('Failed to query Gemini models with user key:', sanitizeLogText((err as Error).message));
-      res.json({
+      const errMsg = sanitizeLogText((err as Error).message);
+      console.warn('Failed to query Gemini models with user key:', errMsg);
+      res.status(400).json({
+        error: errMsg || 'Failed to query models from Google Gemini API.',
         provider: 'gemini',
-        models: [
-          {
-            id: 'gemini-3.1-flash-lite',
-            name: 'Default (gemini-3.1-flash-lite)',
-            description: 'Built-in default model'
-          }
-        ]
+        models: []
       });
       return;
     }
   }
 
-  if (provider === 'claude') {
-    res.json({
-      provider: 'claude',
-      models: [
-        { id: 'claude-3-7-sonnet-latest', name: 'Claude 3.7 Sonnet', description: 'Anthropic flagship hybrid reasoning model (Ready for wiring)' },
-        { id: 'claude-3-5-haiku-latest', name: 'Claude 3.5 Haiku', description: 'Anthropic fast lightweight model (Ready for wiring)' }
-      ]
-    });
-    return;
-  }
+  if (provider === 'claude' || provider === 'gpt' || provider === 'grok' || provider === 'kimi' || provider === 'custom') {
+    if (!hasUserKey) {
+      res.json({ provider, models: [] });
+      return;
+    }
 
-  if (provider === 'gpt') {
-    res.json({
-      provider: 'gpt',
-      models: [
-        { id: 'gpt-4o', name: 'GPT-4o', description: 'OpenAI flagship omni model (Ready for wiring)' },
-        { id: 'gpt-4o-mini', name: 'GPT-4o mini', description: 'OpenAI lightweight fast model (Ready for wiring)' },
-        { id: 'o3-mini', name: 'o3-mini', description: 'OpenAI reasoning model (Ready for wiring)' }
-      ]
-    });
-    return;
-  }
-
-  if (provider === 'grok') {
-    res.json({
-      provider: 'grok',
-      models: [
-        { id: 'grok-2-latest', name: 'Grok 2', description: 'xAI Grok flagship model (Ready for wiring)' },
-        { id: 'grok-beta', name: 'Grok Beta', description: 'xAI fast reasoning model (Ready for wiring)' }
-      ]
-    });
-    return;
-  }
-
-  if (provider === 'kimi') {
-    res.json({
-      provider: 'kimi',
-      models: [
-        { id: 'moonshot-v1-8k', name: 'Kimi Moonshot v1 8K', description: 'Moonshot AI conversational model (Ready for wiring)' },
-        { id: 'moonshot-v1-32k', name: 'Kimi Moonshot v1 32K', description: 'Moonshot AI long-context model (Ready for wiring)' }
-      ]
-    });
-    return;
+    try {
+      const models = await discoverProviderModels({
+        provider,
+        apiKey: userKey.trim(),
+        customBaseUrl
+      });
+      res.json({ provider, models });
+      return;
+    } catch (err) {
+      const errMsg = redactSecrets((err as Error).message);
+      console.warn(`Failed to discover models for ${provider}:`, errMsg);
+      res.status(400).json({
+        error: errMsg || `Failed to discover models for ${provider}.`,
+        provider,
+        models: []
+      });
+      return;
+    }
   }
 
   res.status(400).json({ error: `Unsupported provider: ${provider}` });
@@ -461,7 +486,10 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
     history = [],
     useConversationHistory = false,
     stream = true,
-    userApiKey
+    userApiKey,
+    model: requestedModel,
+    provider = 'gemini',
+    customBaseUrl
   }: {
     persona: Persona;
     userMessage: string;
@@ -471,6 +499,9 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
     useConversationHistory?: boolean;
     stream?: boolean;
     userApiKey?: string;
+    model?: string;
+    provider?: LLMProvider;
+    customBaseUrl?: string;
   } = req.body;
 
   if (!userMessage || !persona) {
@@ -482,6 +513,83 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
   if (typeof userMessage !== 'string' || userMessage.length > 8000) {
     res.status(400).json({ error: 'Message content exceeds maximum allowed length (8000 characters).' });
     return;
+  }
+
+  const cleanRequestedModel = typeof requestedModel === 'string'
+    ? requestedModel.trim().replace(/^models\//, '')
+    : '';
+
+  // Multi-Provider Gateway Branch for BYOK non-Gemini providers (claude, gpt, grok, kimi, custom)
+  if (provider !== 'gemini') {
+    // Auth required even for BYOK: prevent unauthenticated callers from using Cloud Run as an open proxy
+    const authUser = await verifyAuthToken(req);
+    if (!authUser) {
+      res.status(401).json({ error: 'Authentication required. Please sign in to use BYOK providers.' });
+      return;
+    }
+
+    const isBYOK = Boolean(userApiKey && userApiKey.trim().length > 0);
+    if (!isBYOK) {
+      res.status(400).json({ error: `Please enter your ${provider.toUpperCase()} API key in BYOK settings.` });
+      return;
+    }
+
+    if (!cleanRequestedModel) {
+      res.status(400).json({ error: `Please select a model for ${provider.toUpperCase()}.` });
+      return;
+    }
+
+    const plainTextInstruction = 'Respond in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks). Express concepts directly and conversationally in fluent paragraphs, keeping structured markdown strictly out of the response.';
+    const systemInstruction = `${buildContextPrompt(persona, activeMemories || [], false)}\n\n${plainTextInstruction}`;
+
+    const gatewayMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    if (useConversationHistory) {
+      const recentHistory = (history || []).slice(-6);
+      for (const msg of recentHistory) {
+        gatewayMessages.push({
+          role: msg.role === 'assistant' ? 'assistant' : 'user',
+          content: msg.content
+        });
+      }
+    }
+    gatewayMessages.push({
+      role: 'user',
+      content: userMessage
+    });
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+
+    try {
+      const streamParams: GatewayStreamParams = {
+        provider,
+        apiKey: userApiKey!.trim(),
+        model: cleanRequestedModel,
+        systemInstruction,
+        messages: gatewayMessages,
+        customBaseUrl,
+        onChunk: (chunk: string) => {
+          res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
+        }
+      };
+
+      const result = provider === 'claude'
+        ? await streamAnthropicChat(streamParams)
+        : await streamOpenAICompatibleChat(streamParams);
+
+      res.write(`data: ${JSON.stringify({ done: true, fullText: result.fullText, isSimulated: false, modelUsed: cleanRequestedModel, systemInstruction })}\n\n`);
+      res.end();
+      return;
+    } catch (err) {
+      const cleanError = redactSecrets((err as Error).message || `${provider.toUpperCase()} API request failed.`);
+      console.error(`${provider.toUpperCase()} generation error:`, cleanError);
+      res.write(`data: ${JSON.stringify({ chunk: `⚠️ ${provider.toUpperCase()} API Error: ${cleanError}` })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, isError: true, error: cleanError, modelUsed: cleanRequestedModel })}\n\n`);
+      res.end();
+      return;
+    }
   }
 
   // 1. Verify user authentication and enforce message quota
@@ -546,8 +654,9 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
   const plainTextInstruction = 'Respond in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks). Express concepts directly and conversationally in fluent paragraphs, keeping structured markdown strictly out of the response.';
   const systemInstruction = `${buildContextPrompt(persona, activeMemories || [], false)}\n\n${plainTextInstruction}`;
 
-  // Helper to record successful message count in Firestore (no-op if already reserved atomically)
+  // Helper to record successful message count in Firestore (no-op if already reserved atomically or BYOK)
   const recordMessageSuccess = async () => {
+    if (isBYOK) return;
     if (quotaReserved) return; // Already incremented inside the transaction
     if (authUser && adminDb) {
       try {
@@ -562,51 +671,47 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
     }
   };
 
-  // If no API key is available, use high-fidelity simulated response
+  // If no API key is available, return an explicit error
   if (!effectiveKey) {
-    const simulatedText = generateSimulatedResponse(persona, userMessage, activeMemories || []);
-
-    if (stream) {
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-
-      const words = simulatedText.split(' ');
-      for (let i = 0; i < words.length; i++) {
-        const chunk = (i === 0 ? '' : ' ') + words[i];
-        res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
-        await new Promise((r) => setTimeout(r, 20 + Math.random() * 20));
-      }
-
-      await recordMessageSuccess();
-      res.write(`data: ${JSON.stringify({ done: true, isSimulated: true, modelUsed: 'gemini-flash (Simulated)', systemInstruction })}\n\n`);
-      res.end();
-      return;
-    }
-
-    await recordMessageSuccess();
-    res.json({
-      text: simulatedText,
-      isSimulated: true,
-      modelUsed: 'gemini-flash (Simulated)',
-      systemInstruction
+    res.status(401).json({
+      error: 'No Gemini API key configured. Please enter your personal Gemini API key in BYOK settings to chat.',
+      authenticated: Boolean(authUser)
     });
     return;
   }
 
   // 3. Live Server-Side Gemini API call using @google/genai SDK
+
+  let candidateModels: string[];
+  if (isBYOK) {
+    const validModel = cleanRequestedModel && cleanRequestedModel !== 'gemini-flash'
+      ? cleanRequestedModel
+      : 'gemini-2.5-flash';
+    candidateModels = [validModel];
+  } else {
+    candidateModels = cleanRequestedModel && cleanRequestedModel !== 'gemini-flash'
+      ? [cleanRequestedModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.1-flash-lite']
+      : ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'];
+  }
+
   try {
-    const client = effectiveKey === apiKey.trim() && ai
-      ? ai
-      : new GoogleGenAI({
+    const client = isBYOK
+      ? new GoogleGenAI({
           apiKey: effectiveKey,
           httpOptions: {
             headers: {
               'User-Agent': 'aistudio-build'
             }
           }
-        });
+        })
+      : (ai || new GoogleGenAI({
+          apiKey: effectiveKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build'
+            }
+          }
+        }));
 
     const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
     if (useConversationHistory) {
@@ -624,7 +729,6 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
       parts: [{ text: userMessage }]
     });
 
-    const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
     let lastError: Error | null = null;
     let streamSuccess = false;
 
@@ -716,21 +820,30 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
 
     if (lastError) throw lastError;
   } catch (error) {
-    console.error('Server-side Gemini generation error:', sanitizeLogText((error as Error).message));
-    const fallbackText = generateSimulatedResponse(persona, userMessage, activeMemories || []);
+    const rawError = (error as Error).message || 'Google Gemini API request failed.';
+    const cleanError = sanitizeLogText(rawError);
+    console.error('Server-side Gemini generation error:', cleanError);
+    const userFacingError = `⚠️ Gemini API Error: ${cleanError}`;
+    const failedModel = candidateModels[0] || 'gemini-2.5-flash';
 
     if (stream) {
-      res.write(`data: ${JSON.stringify({ chunk: fallbackText })}\n\n`);
-      res.write(`data: ${JSON.stringify({ done: true, isSimulated: true, error: sanitizeLogText((error as Error).message), modelUsed: 'gemini-flash (Fallback)' })}\n\n`);
+      if (!res.headersSent) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+      }
+      res.write(`data: ${JSON.stringify({ chunk: userFacingError })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, isError: true, error: cleanError, modelUsed: failedModel })}\n\n`);
       res.end();
       return;
     }
 
-    res.json({
-      text: fallbackText,
-      isSimulated: true,
-      error: sanitizeLogText((error as Error).message),
-      modelUsed: 'gemini-flash (Fallback)',
+    res.status(400).json({
+      error: cleanError,
+      text: userFacingError,
+      isError: true,
+      modelUsed: failedModel,
       systemInstruction
     });
   }
@@ -752,13 +865,11 @@ app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
   const {
     userMessage,
     assistantResponse,
-    existingMemories = [],
-    userApiKey
+    existingMemories = []
   }: {
     userMessage: string;
     assistantResponse?: string;
     existingMemories?: string[];
-    userApiKey?: string;
   } = req.body;
 
   if (!userMessage || typeof userMessage !== 'string' || !userMessage.trim()) {
@@ -772,11 +883,9 @@ app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
     return;
   }
 
-  // Require Firebase authentication or client BYOK key
+  // Require Firebase authentication to prevent anonymous abuse of server key
   const authUser = await verifyAuthToken(req);
-  const isBYOK = Boolean(userApiKey && userApiKey.trim().length > 0);
-
-  if (!isBYOK && !authUser) {
+  if (!authUser) {
     res.status(401).json({
       error: 'Authentication required for memory extraction.',
       facts: []
@@ -784,28 +893,23 @@ app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
     return;
   }
 
-  const effectiveKey = (userApiKey && userApiKey.trim().length > 0) ? userApiKey.trim() : apiKey.trim();
-
-  // If no Gemini API key is configured, fallback to rule-based regex extraction
-  if (!effectiveKey) {
+  // Strictly execute background extraction using server-side Gemini client (ai).
+  // Never invoke external non-Gemini providers or charge a user's BYOK key.
+  if (!ai) {
     const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
-    res.json({ facts: fallbackFacts, source: 'heuristic' });
+    res.json({
+      facts: fallbackFacts,
+      source: 'heuristic',
+      modelUsed: 'heuristic',
+      warning: 'No server Gemini API key configured'
+    });
     return;
   }
 
   try {
-    const client = effectiveKey === apiKey.trim() && ai
-      ? ai
-      : new GoogleGenAI({
-          apiKey: effectiveKey,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build'
-            }
-          }
-        });
+    const client = ai;
 
-    const extractionPrompt = `You are an expert context & memory extraction engine for Memento AI.
+    const extractionPrompt = `You are an expert context & memory extraction engine for Memento.
 Your goal is to identify if the user shared any permanent, long-term personal facts, tech stacks, workflow preferences, project details, or negative constraints that should be remembered in future chats.
 
 USER MESSAGE:
@@ -843,8 +947,11 @@ EXTRACTION RULES:
   ]
 }`;
 
-    const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+
     let extractedJson: { facts: ExtractedFact[] } | null = null;
+    let successfulModel: string | null = null;
+    let extractionWarning: string | null = null;
 
     for (const modelName of candidateModels) {
       try {
@@ -857,21 +964,27 @@ EXTRACTION RULES:
           }
         });
 
+        // 15-second per-model timeout
         const response = await Promise.race([
           responsePromise,
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`Timeout: ${modelName} extraction took >5s`)), 5000)
+            setTimeout(() => reject(new Error(`Timeout: ${modelName} extraction took >15s`)), 15000)
           )
         ]);
 
         const rawText = response.text || '';
-        const parsed = JSON.parse(rawText);
+        const parsed = parseJsonSafely<{ facts?: ExtractedFact[] }>(rawText);
         if (parsed && Array.isArray(parsed.facts)) {
-          extractedJson = parsed;
+          extractedJson = { facts: parsed.facts };
+          successfulModel = modelName;
           break;
+        } else {
+          extractionWarning = `Model ${modelName} returned non-conforming JSON payload`;
         }
       } catch (err) {
-        console.warn(`Extraction with ${modelName} failed:`, sanitizeLogText((err as Error).message));
+        const cleanErr = sanitizeLogText((err as Error).message);
+        console.warn(`Extraction with ${modelName} failed:`, cleanErr);
+        extractionWarning = `Model ${modelName} error: ${cleanErr}`;
       }
     }
 
@@ -892,16 +1005,32 @@ EXTRACTION RULES:
           replacesContent: f.replacesContent || null
         }));
 
-      res.json({ facts: validFacts, source: 'ai' });
+      res.json({
+        facts: validFacts,
+        source: 'ai',
+        modelUsed: successfulModel || candidateModels[0],
+        warning: null
+      });
       return;
     }
 
     const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
-    res.json({ facts: fallbackFacts, source: 'heuristic-fallback' });
+    res.json({
+      facts: fallbackFacts,
+      source: 'heuristic-fallback',
+      modelUsed: 'heuristic-fallback',
+      warning: extractionWarning || 'Model extraction timed out or returned invalid format'
+    });
   } catch (error) {
-    console.error('Fact extraction error:', sanitizeLogText((error as Error).message));
+    const cleanErr = sanitizeLogText((error as Error).message);
+    console.error('Fact extraction error:', cleanErr);
     const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
-    res.json({ facts: fallbackFacts, source: 'heuristic-fallback' });
+    res.json({
+      facts: fallbackFacts,
+      source: 'heuristic-fallback',
+      modelUsed: 'heuristic-fallback',
+      warning: cleanErr
+    });
   }
 });
 
@@ -1119,7 +1248,7 @@ wss.on('connection', async (clientWs: WebSocket) => {
 // ----------------------------------------------------------------------------
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
-  const port = Number(process.env.PORT) || 3000;
+  let currentPort = Number(process.env.PORT) || 3000;
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -1140,8 +1269,18 @@ async function startServer() {
     });
   }
 
-  server.listen(port, '0.0.0.0', () => {
-    console.log(`Memento Server running on 0.0.0.0:${port} (mode: ${isProduction ? 'production' : 'development'})`);
+  server.on('error', (err: any) => {
+    if (err.code === 'EADDRINUSE') {
+      console.warn(`Port ${currentPort} is already in use. Retrying on port ${currentPort + 1}...`);
+      currentPort++;
+      server.listen(currentPort, '0.0.0.0');
+    } else {
+      console.error('Server error:', err);
+    }
+  });
+
+  server.listen(currentPort, '0.0.0.0', () => {
+    console.log(`Memento Server running on 0.0.0.0:${currentPort} (mode: ${isProduction ? 'production' : 'development'})`);
   });
 }
 

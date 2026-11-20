@@ -1,3 +1,25 @@
+/**
+ * =================================================================================================
+ * Memento — Main Header & Navigation Bar (Header.tsx)
+ * Tagline: "Re-live your memories through a different lens"
+ * =================================================================================================
+ *
+ * PURPOSE & RESPONSIBILITY:
+ * Top navigation bar and command header for Memento:
+ * 1. Active Profile Display & Switching: Surfaces the current workspace emoji and title with
+ *    one-click switching back to the workspace dashboard.
+ * 2. Memory Bank Drawer Trigger (Brain icon): Opens `MemoryDrawer` to inspect, add, or export facts.
+ * 3. Quota Status & BYOK Badge: Displays real-time demo quota credits (e.g. "Demo: 32/50") or
+ *    an active "BYOK Active" badge when user-provided API keys are configured.
+ * 4. BYOK Configuration Trigger (Key icon): Launches `BYOKModal` for provider and model configuration.
+ * 5. PWA Install & Share: Integrates `usePWAInstall` hook for one-click installation on mobile & desktop.
+ * 6. User Identity & Session: Houses user avatar, sign-in/sign-out controls, and help modals.
+ *
+ * ZERO RUNTIME MODIFICATION GUARD:
+ * Layout, Tailwind styling, event handlers, and data structures are strictly preserved.
+ * =================================================================================================
+ */
+
 import React, { useState } from 'react';
 import {
   Key,

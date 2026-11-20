@@ -234,6 +234,7 @@ export default function App() {
             autoLearnedNotice={autoLearnedNotice}
             onClearAutoLearnedNotice={clearAutoLearnedNotice}
             userQuota={userQuota}
+            isUserBYOK={isUserBYOK}
           />
         </div>
       )}

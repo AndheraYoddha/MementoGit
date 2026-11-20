@@ -1,6 +1,7 @@
 /**
  * ============================================================================
- * Memento AI — Client-Side Firebase Configuration & Identity Gateway
+ * Memento — Client-Side Firebase Configuration & Identity Gateway
+ * Tagline: "Re-live your memories through a different lens"
  * ============================================================================
  * 
  * Architecture Overview:
@@ -9,6 +10,8 @@
  * 1. Client-Side Authentication:
  *    - Provides Google Sign-In via `signInWithPopup(auth, googleProvider)` and
  *      email/password authentication (`signInWithEmailAndPassword`, `createUserWithEmailAndPassword`).
+ *    - Configures GoogleAuthProvider with `prompt: 'select_account'` so multi-account users can
+ *      explicitly choose their account on login.
  *    - Automatically handles session persistence and triggers `onAuthStateChanged` callbacks.
  * 
  * 2. Secure Token Exchange (Zero Secret Exposure):
@@ -19,7 +22,7 @@
  *    - Client code NEVER has access to the Firebase Admin service account key or raw database credentials.
  * 
  * 3. Quota Inspection:
- *    - Exposes `fetchUserQuota()`, communicating with `/api/user-quota` to sync live remaining
+ *    - Exposes `fetchUserQuota()`, communicating with `/api/status` to sync live remaining
  *      demo message credits against the server-side Cloud Firestore quota record.
  * ============================================================================
  */

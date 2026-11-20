@@ -21,6 +21,7 @@ COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev --ignore-scripts --legacy-peer-deps
 COPY --from=builder /app/dist ./dist
 COPY server.ts ./
+COPY server/ ./server/
 COPY src/lib/personaLogic.ts ./src/lib/personaLogic.ts
 COPY src/types/ ./src/types/
 COPY tsconfig.json ./

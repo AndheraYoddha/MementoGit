@@ -1,6 +1,7 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Memory Bank Management Drawer (MemoryDrawer.tsx)
+ * Memento — Memory Bank Management Drawer (MemoryDrawer.tsx)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  *
  * PURPOSE & RESPONSIBILITY:
@@ -11,7 +12,8 @@
  * 3. Search & Category Filtering: Real-time full-text search across content, categories, and tags.
  * 4. Cross-Persona Context Linking: Toggle global memory sharing (`linkGlobalMemory`).
  * 5. Secure JSON Import & Export: Backup profile facts to local JSON or load external schemas
- *    with sanitization and payload bounds.
+ *    with sanitization, prototype pollution defense, and payload bounds.
+ * 6. Cloud Memory Refresh: Re-syncs live Firestore memories without deleting local cache.
  *
  * ZERO RUNTIME MODIFICATION GUARD:
  * Layout, Tailwind CSS classes, event handlers, and data flow are strictly preserved.

@@ -1,17 +1,26 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Cloud Firestore Sync Engine (firestoreSync.ts)
+ * Memento — Cloud Firestore Sync Engine (firestoreSync.ts)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  * 
  * PURPOSE & RESPONSIBILITY:
  * Provides robust two-way synchronization between client state and Google Cloud Firestore:
- * 1. Profiles: Persisted under `users/{uid}/profiles/{profileId}`
- * 2. Profile Memories: Persisted under `users/{uid}/profiles/{profileId}/memories/{memoryId}`
- * 3. Global Shared Memories: Persisted under `users/{uid}/global_memories/{memoryId}`
- * 4. Conversation Threads: Persisted under `users/{uid}/profiles/{profileId}/threads/{threadId}`
- * 5. Legacy Migration: Automatically migrates legacy browser localStorage records to Firestore
- *    on initial login, removing device dependency so desktop and mobile remain synchronized.
- * 6. Cloud Refresh: Re-fetches memories from Firestore without ever deleting local records.
+ * 1. Collection Hierarchy:
+ *    - Profiles: `users/{uid}/profiles/{profileId}`
+ *    - Profile Isolated Memories: `users/{uid}/profiles/{profileId}/memories/{memoryId}`
+ *    - Conversation Threads: `users/{uid}/profiles/{profileId}/threads/{threadId}`
+ *    - Global Shared Memories: `users/{uid}/global_memories/{memoryId}`
+ * 2. Legacy Migration (`migrateLegacyDataToFirestore`):
+ *    - Automatically migrates legacy browser localStorage records to Firestore on initial login,
+ *      ensuring desktop, tablet, and mobile browsers remain seamlessly synchronized.
+ * 3. Complete Hydration (`hydrateUserFirestoreData`):
+ *    - Reads all profile documents, subcollection memories, threads, and global memories upon login.
+ * 4. Cascading Cleanup (`deleteProfileDoc`):
+ *    - Atomically deletes all memories and conversation threads attached to a profile via Firestore
+ *      `writeBatch` before removing the profile document itself.
+ * 5. Cloud Refresh (`fetchCloudMemories`):
+ *    - Re-fetches memories from Firestore without ever overwriting or deleting active local UI state.
  * =================================================================================================
  */
 

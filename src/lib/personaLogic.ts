@@ -1,26 +1,34 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Memory Isolation Engine & Prompt Synthesis (personaLogic.ts)
+ * Memento — Memory Isolation Engine & Prompt Synthesis (personaLogic.ts)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  *
  * PURPOSE & RESPONSIBILITY:
  * This module is the cognitive core of Memento. It manages:
- * 1. Persona-to-Profile translation and workspace metadata synthesis.
- * 2. Strict Memory Isolation: ensuring queries in Profile A only inject memories belonging
- *    to Profile A, preventing cross-profile leakage (e.g., Work memories never touch Personal).
- * 3. Dynamic Context Prompt Compilation: synthesizing system instructions and active memory facts
- *    into a single unified context envelope for the LLM.
- * 4. Input Sanitization & Prototype Pollution Defense: securing JSON imports against XSS,
- *    prototype pollution attacks, oversized payloads, and unbounded item counts.
- * 5. Rule-Based Heuristic Fact Extractor: instantaneous fallback pattern matching to discover
- *    stacks, preferences, constraints, and facts without waiting for server responses.
+ * 1. Persona-to-Profile Translation: Synthesizes workspace metadata, dynamic starter prompt chips,
+ *    and system prompts from user profiles.
+ * 2. Strict Memory Isolation (`getMemoriesForPersona`): Guarantees queries in Profile A only inject
+ *    memories belonging strictly to Profile A (`m.personaId === activePersonaId`), preventing cross-profile
+ *    leakage (e.g., Work memories never touch Personal chats).
+ * 3. Dynamic Context Prompt Compilation (`buildContextPrompt`): Synthesizes system instructions and
+ *    active memory facts into a single unified context envelope with bracketed category tags (`[STACK]`,
+ *    `[PREFERENCE]`, `[CONSTRAINT]`, etc.) and plain-text output directives.
+ * 4. Multi-Provider Model Selection (`selectBestModel`): Automatically selects the most capable and
+ *    cost-efficient default model per provider (`gemini`, `claude`, `gpt`, `grok`, `kimi`, `custom`)
+ *    while respecting user overrides.
+ * 5. Input Sanitization & Prototype Pollution Defense (`validateAndParseMemoryJson`): Secures JSON
+ *    imports against XSS, prototype pollution (`__proto__`, `constructor`), oversized payloads (>1MB),
+ *    and item flood bounds.
+ * 6. Rule-Based Heuristic Fact Extractor (`extractFactsHeuristic`): Instantaneous client-side pattern
+ *    matching to discover stacks, preferences, constraints, and facts without waiting for server responses.
  *
  * ZERO RUNTIME MODIFICATION GUARD:
  * All interfaces, return signatures, logic flows, and regex patterns are strictly preserved.
  * =================================================================================================
  */
 
-import { Persona, MemoryItem, AppSettings, Profile, ExtractedFact } from '../types';
+import { Persona, MemoryItem, AppSettings, Profile, ExtractedFact, AvailableModel, LLMProvider } from '../types';
 
 /**
  * Converts a Firestore/local Profile document into an active Persona session configuration.
@@ -380,6 +388,86 @@ export function validateAndParseMemoryJson(
 }
 
 /**
+ * Automatically selects the best available chat model from a list of discovered models.
+ * 
+ * SELECTION HIERARCHY:
+ * 1. If an existing selected model is present in the list, is not empty, and is NOT an invalid
+ *    placeholder (such as 'gemini-flash', empty, or the default locked placeholder 'gemini-3.1-flash-lite'),
+ *    preserve the user's explicit selection.
+ * 2. Otherwise, automatically select the first valid chat model, preferring 'gemini-2.5-flash'
+ *    or 'gemini-3.5-flash-lite' if present.
+ * 3. Fallback to the first available model in the list, or 'gemini-2.5-flash' if empty.
+ */
+/**
+ * Automatically selects the best available chat model from a list of discovered models
+ * tailored to the active LLM provider.
+ * 
+ * SELECTION HIERARCHY:
+ * 1. If models array is empty, return 'gemini-2.5-flash' only for 'gemini', otherwise ''.
+ * 2. If currentModel is non-empty, not an invalid placeholder, and exists in models, preserve it.
+ * 3. Best default per provider:
+ *    - 'gemini': first match in ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.1-flash-lite']
+ *    - 'claude': first model whose id includes 'claude-sonnet' or 'claude-haiku'
+ *    - 'gpt': first match in ['gpt-4o-mini', 'gpt-4o'] or first model whose id starts with 'gpt-'
+ *    - 'grok': first model whose id starts with 'grok-'
+ *    - 'kimi': first model whose id starts with 'kimi-' or 'moonshot-'
+ *    - 'custom': models[0].id
+ * 4. Fallback to models[0].id.
+ */
+export function selectBestModel(
+  models: AvailableModel[],
+  currentModel?: string,
+  provider: LLMProvider = 'gemini'
+): string {
+  if (!models || models.length === 0) {
+    return provider === 'gemini' ? 'gemini-2.5-flash' : '';
+  }
+
+  const isInvalidPlaceholder =
+    !currentModel ||
+    currentModel.trim() === '' ||
+    currentModel === 'gemini-flash' ||
+    currentModel === 'gemini-3.1-flash-lite';
+
+  if (!isInvalidPlaceholder && models.some((m) => m.id === currentModel)) {
+    return currentModel;
+  }
+
+  if (provider === 'gemini') {
+    const preferredOrder = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'];
+    for (const preferredId of preferredOrder) {
+      const match = models.find((m) => m.id === preferredId);
+      if (match) return match.id;
+    }
+  } else if (provider === 'claude') {
+    const match = models.find((m) =>
+      m.id.includes('claude-sonnet') ||
+      m.id.includes('claude-haiku') ||
+      (m.id.includes('claude') && (m.id.includes('sonnet') || m.id.includes('haiku')))
+    );
+    if (match) return match.id;
+  } else if (provider === 'gpt') {
+    const preferredOrder = ['gpt-4o-mini', 'gpt-4o'];
+    for (const preferredId of preferredOrder) {
+      const match = models.find((m) => m.id === preferredId);
+      if (match) return match.id;
+    }
+    const gptMatch = models.find((m) => m.id.startsWith('gpt-'));
+    if (gptMatch) return gptMatch.id;
+  } else if (provider === 'grok') {
+    const match = models.find((m) => m.id.startsWith('grok-'));
+    if (match) return match.id;
+  } else if (provider === 'kimi') {
+    const match = models.find((m) => m.id.startsWith('kimi-') || m.id.startsWith('moonshot-'));
+    if (match) return match.id;
+  } else if (provider === 'custom') {
+    return models[0].id;
+  }
+
+  return models[0].id;
+}
+
+/**
  * Realistic simulated fallback response when no BYOK key is provided yet.
  * Renders standard markdown answers without showing the raw injected context facts in the response body.
  */
@@ -428,13 +516,10 @@ export function executeTask(payload: string): { status: string; timestamp: numbe
 
     case 'creative_writing':
     default:
-      return `The telemetry flicker in Captain Elena Vance’s ocular graft was subtle at first—a faint magenta phosphor ghost against the pressurized titanium hatch of *The Argonaut*.
+      return `### Creative Writing
+Drafting scene concepts and narrative arcs based on your prompt: "${userMessage}".
 
-In 2050, memory degradation didn’t feel like forgetting. It felt like walking through an airlock into hard vacuum: the sudden decompression of an entire year of orbital transit, leaving only the metallic tang of recycled nitrogen and the cold humming of the reaction wheels.
-
-> *"Elena,"* the synthetic voice from the comm-relay murmured, its cadence stripped of human inflection. *"Your navigation log shows a twenty-minute discrepancy in the lunar insertion burn. Did you authorize the burn, or did your neural cache skip?"*
-
-She looked down at her gloved fingers, stained with conductive lubricant. Neo-Kowloon station spun silently beneath them, a wheel of dim amber light turning in the void.`;
+To generate full real-time narrative passages with Google Gemini, ensure a valid Gemini API key is configured.`;
   }
 }
 
@@ -505,5 +590,59 @@ export function extractFactsHeuristic(
     addFact(rememberMatch[1].trim(), 'fact', ['fact', 'remember']);
   }
 
+  // 6. Name / Self-introduction detection (e.g., "I am David", "My name is Sarah")
+  const nameMatch = text.match(/(?:my name is|i am|i'm|call me)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)(?=[,.;\n]|\s+(?:and|who|from|working|looking|applying|hoping|aiming)|$)/i);
+  if (nameMatch && nameMatch[1]) {
+    const candidateName = nameMatch[1].trim();
+    const commonExclude = ['a', 'an', 'the', 'looking', 'applying', 'working', 'trying', 'here', 'just', 'not', 'very', 'super', 'ready', 'sorry', 'glad', 'happy', 'sure', 'interested', 'excited', 'hoping', 'aiming', 'currently', 'also', 'new', 'building'];
+    if (!commonExclude.includes(candidateName.toLowerCase())) {
+      addFact(`Name: ${candidateName}`, 'fact', ['bio', 'identity', 'name']);
+    }
+  }
+
+  // 7. Career, Role & Goal detection (e.g., "looking for / applying for / want to apply for [Role]")
+  const careerMatch = text.match(/(?:looking for|applying for|want to apply for|applying to|aiming for|seeking|target role is|dream job is)\s+(?:a|an)?\s*([^.,;\n]+)/i);
+  if (careerMatch && careerMatch[1]) {
+    const role = careerMatch[1].trim();
+    const excludeRoles = ['help', 'something', 'info', 'information', 'answers', 'advice', 'a job', 'jobs'];
+    if (role.length >= 3 && !excludeRoles.includes(role.toLowerCase())) {
+      addFact(`Career Goal: Applying for ${role}`, 'fact', ['career', 'goal', 'role']);
+    }
+  }
+
   return extracted;
+}
+
+/**
+ * Safely parses JSON strings, stripping markdown code fences if present
+ * and recovering objects enclosed in braces or arrays in brackets.
+ */
+export function parseJsonSafely<T = any>(raw: string): T | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let text = raw.trim();
+  // Strip markdown code fences if present (e.g. ```json ... ``` or ``` ...)
+  text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(text.slice(firstBrace, lastBrace + 1));
+      } catch {
+        // ignore
+      }
+    }
+    const firstBracket = text.indexOf('[');
+    const lastBracket = text.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket !== -1 && lastBracket > firstBracket) {
+      try {
+        return JSON.parse(text.slice(firstBracket, lastBracket + 1));
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
 }
