@@ -11,3 +11,4 @@ firebase-service-account.json
 tools/
 *.exe
 .firebase/
+MEMENTO_CODEBASE_SNAPSHOT.md

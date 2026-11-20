@@ -1,6 +1,7 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Chat Workspace & Transparent Context View (ChatWorkspace.tsx)
+ * Memento — Chat Workspace & Transparent Context View (ChatWorkspace.tsx)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  *
  * PURPOSE & RESPONSIBILITY:
@@ -83,6 +84,7 @@ export interface ChatWorkspaceProps {
     remaining: number;
     limitReached: boolean;
   };
+  isUserBYOK?: boolean;
 }
 
 interface MemoryToastItem {
@@ -113,7 +115,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onCloseContextDrawer,
   autoLearnedNotice,
   onClearAutoLearnedNotice,
-  userQuota
+  userQuota,
+  isUserBYOK = false
 }) => {
   const [inputText, setInputText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -126,6 +129,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return true;
   });
   const [toasts, setToasts] = useState<MemoryToastItem[]>([]);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -133,6 +137,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamingText, isSending]);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  const dismissToast = (id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  };
 
   // Handle autoLearnedNotice into stacked FIFO toasts queue
   useEffect(() => {
@@ -149,12 +170,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onClearAutoLearnedNotice();
       }
 
-      // Auto dismiss after 5000ms
+      // Independent 5-second dismiss timer tracked by toastId (not cancelled by autoLearnedNotice state reset)
       const timer = setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== toastId));
+        toastTimersRef.current.delete(toastId);
       }, 5000);
 
-      return () => clearTimeout(timer);
+      toastTimersRef.current.set(toastId, timer);
     }
   }, [autoLearnedNotice, onClearAutoLearnedNotice]);
 
@@ -602,9 +624,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={Boolean(userQuota?.limitReached || isSending)}
+              disabled={Boolean((userQuota?.limitReached && !isUserBYOK) || isSending)}
               placeholder={
-                userQuota?.limitReached
+                userQuota?.limitReached && !isUserBYOK
                   ? `Demo limit reached (${userQuota.maxMessages}/${userQuota.maxMessages} messages used). Thank you for testing Memento!`
                   : `Message ${activePersona.name} (Enter to send, Shift+Enter for newline)...`
               }
@@ -640,7 +662,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               {/* Send Button */}
               <button
                 type="submit"
-                disabled={!inputText.trim() || isSending || Boolean(userQuota?.limitReached)}
+                disabled={!inputText.trim() || isSending || Boolean(userQuota?.limitReached && !isUserBYOK)}
                 aria-label="Send message"
                 className="p-2.5 rounded-xl bg-gray-900 hover:bg-black text-white disabled:opacity-30 disabled:cursor-not-allowed shadow-xs transition flex items-center justify-center cursor-pointer min-h-[44px] min-w-[44px]"
               >
@@ -652,9 +674,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           {/* Under-input notice */}
           <div className="mt-2 text-center text-[11px] text-gray-400 flex items-center justify-center gap-2">
             <span>Pure Memento Mode: Zero ghost memory.</span>
-            {userQuota && (
+            {userQuota && !isUserBYOK && (
               <span className={`font-mono ${userQuota.limitReached ? 'text-red-500 font-semibold' : 'text-gray-500'}`}>
                 • Demo: {userQuota.messageCount}/{userQuota.maxMessages}
+              </span>
+            )}
+            {isUserBYOK && (
+              <span className="font-mono text-emerald-600 font-medium">
+                • BYOK Active (Unlimited)
               </span>
             )}
           </div>
@@ -792,7 +819,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </h4>
                   <button
                     type="button"
-                    onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                    onClick={() => dismissToast(toast.id)}
                     className="p-1 rounded text-gray-400 hover:text-gray-700 transition cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center"
                     aria-label="Dismiss Notification"
                   >
@@ -823,7 +850,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                    onClick={() => dismissToast(toast.id)}
                     className="text-[10px] text-gray-400 hover:text-gray-600 cursor-pointer"
                   >
                     Dismiss

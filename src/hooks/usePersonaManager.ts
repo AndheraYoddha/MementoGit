@@ -1,6 +1,7 @@
 /**
  * ============================================================================
- * Memento AI — State Orchestration, Profile Scoping & Memory Synchronization
+ * Memento — State Orchestration, Profile Scoping & Memory Synchronization
+ * Tagline: "Re-live your memories through a different lens"
  * ============================================================================
  * 
  * Architecture Overview:
@@ -19,11 +20,17 @@
  *    - Defaults chat generation to `useConversationHistory: false`, injecting only the active
  *      profile's Memento facts in `systemInstruction` plus the user's current prompt.
  * 
- * 3. AI Fact Extraction & Upserts:
- *    - Asynchronously extracts facts from chat and compares them against existing memories to
- *      update and supersede conflicting attributes instead of appending duplicates.
+ * 3. Multi-Provider BYOK Orchestration:
+ *    - Manages active provider selection (`gemini`, `claude`, `gpt`, `grok`, `kimi`, `custom`),
+ *      per-provider API keys, custom base URLs, and dynamically discovered model catalogs.
+ *    - Forwards active provider credentials and custom endpoints to client transport (`sendChatMessage`).
  * 
- * 4. Dedicated Cloud Memory Refresh & Secure JSON Import:
+ * 4. Single-Call BYOK Billing Contract:
+ *    - Memento guarantees that BYOK users are only billed for their primary chat turn.
+ *    - `extractFactsFromChat` is called without user BYOK keys or custom endpoints, delegating
+ *      background memory extraction to Memento's server-side Gemini key.
+ * 
+ * 5. Dedicated Cloud Memory Refresh & Secure JSON Import:
  *    - `refreshMemoriesFromCloud()` re-fetches Cloud Firestore memories without deleting local state.
  *    - JSON Import reassigns items to the active profile ID with fresh unique IDs for instant display.
  * ============================================================================
@@ -39,13 +46,15 @@ import {
   POC_MAX_PROFILES,
   ExtractedFact,
   LLMProvider,
-  AvailableModel
+  AvailableModel,
+  ExtractionTelemetry
 } from '../types';
 import {
   profileToPersona,
   getMemoriesForPersona,
   validateAndParseMemoryJson,
-  buildContextPrompt
+  buildContextPrompt,
+  selectBestModel
 } from '../lib/personaLogic';
 import { sendChatMessage, extractFactsFromChat, fetchAvailableModels } from '../utils/gemini';
 import { fetchUserQuota, auth, onAuthStateChanged, type AppUser, getStoredMockUser } from '../lib/firebaseConfig';
@@ -74,7 +83,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   model: 'gemini-3.1-flash-lite',
   linkGlobalMemory: false,
   activePersonaId: '',
-  useConversationHistory: false
+  useConversationHistory: false,
+  customBaseUrl: 'https://openrouter.ai/api/v1'
+};
+
+const DEFAULT_LOCKED_MODEL: AvailableModel = {
+  id: 'gemini-3.1-flash-lite',
+  name: 'Default (gemini-3.1-flash-lite)',
+  description: 'Built-in default model',
+  provider: 'gemini'
 };
 
 const FALLBACK_PERSONA: Persona = {
@@ -120,13 +137,24 @@ export function usePersonaManager(userOverride?: AppUser | null) {
       if (stored) {
         const parsed = JSON.parse(stored);
         const hasCustomKey = Boolean((parsed.apiKey && parsed.apiKey.trim()) || (parsed.geminiApiKey && parsed.geminiApiKey.trim()));
+        const rawModel = parsed.model;
+        const provider: LLMProvider = parsed.provider || 'gemini';
+        let safeModel = rawModel;
+        if (provider === 'gemini') {
+          safeModel = (rawModel && rawModel !== 'gemini-flash' && rawModel.trim() !== '')
+            ? rawModel
+            : (hasCustomKey ? 'gemini-2.5-flash' : 'gemini-3.1-flash-lite');
+        } else {
+          safeModel = rawModel && rawModel.trim() !== '' ? rawModel : '';
+        }
         return {
           ...DEFAULT_SETTINGS,
           ...parsed,
-          provider: parsed.provider || 'gemini',
+          provider,
           apiKey: parsed.apiKey || parsed.geminiApiKey || '',
           geminiApiKey: parsed.geminiApiKey || parsed.apiKey || '',
-          model: hasCustomKey ? (parsed.model || 'gemini-3.1-flash-lite') : 'gemini-3.1-flash-lite',
+          model: safeModel,
+          customBaseUrl: parsed.customBaseUrl || 'https://openrouter.ai/api/v1',
           linkGlobalMemory: false,
           useConversationHistory: Boolean(parsed.useConversationHistory)
         };
@@ -239,6 +267,17 @@ export function usePersonaManager(userOverride?: AppUser | null) {
       } else {
         setCurrentUser(null);
         setIsSyncingData(false);
+        setProfiles([DEFAULT_INITIAL_PROFILE]);
+        setMemories([]);
+        setConversations({});
+        setThreads({});
+        setAutoLearnedNotice(null);
+        setActiveProfileIdState(DEFAULT_INITIAL_PROFILE.id);
+        try {
+          localStorage.removeItem(STORAGE_KEYS.ACTIVE_PROFILE_ID);
+        } catch {
+          // ignore
+        }
       }
     });
 
@@ -269,23 +308,30 @@ export function usePersonaManager(userOverride?: AppUser | null) {
   }, [refreshUserQuota]);
 
   // Discover models for active provider (locked to default unless custom key is provided)
-  const loadModels = useCallback(async (provider: LLMProvider = 'gemini', key?: string) => {
+  const loadModels = useCallback(async (provider: LLMProvider = 'gemini', key?: string, customBaseUrl?: string) => {
     const trimmedKey = key?.trim();
     if (!trimmedKey) {
-      setAvailableModels([
-        {
-          id: 'gemini-3.1-flash-lite',
-          name: 'Default (gemini-3.1-flash-lite)',
-          description: 'Built-in default model',
-          provider: 'gemini'
-        }
-      ]);
+      if (provider === 'gemini') {
+        setAvailableModels([DEFAULT_LOCKED_MODEL]);
+      } else {
+        setAvailableModels([]);
+      }
       return;
     }
     try {
-      const res = await fetchAvailableModels(provider, trimmedKey);
+      const res = await fetchAvailableModels(provider, trimmedKey, customBaseUrl);
       if (res && Array.isArray(res.models)) {
         setAvailableModels(res.models);
+        setSettings((prev) => {
+          const hasKey = Boolean((prev.apiKey && prev.apiKey.trim()) || (prev.geminiApiKey && prev.geminiApiKey.trim()));
+          if (!hasKey) return prev;
+          const current = prev.model;
+          if (!current || current === 'gemini-flash' || current.trim() === '' || !res.models.some((m) => m.id === current)) {
+            const nextModel = selectBestModel(res.models, current, provider);
+            return { ...prev, model: nextModel };
+          }
+          return prev;
+        });
       }
     } catch (e) {
       console.warn('loadModels error:', e);
@@ -293,8 +339,8 @@ export function usePersonaManager(userOverride?: AppUser | null) {
   }, []);
 
   useEffect(() => {
-    loadModels(settings.provider, settings.apiKey || settings.geminiApiKey);
-  }, [loadModels, settings.provider, settings.apiKey, settings.geminiApiKey]);
+    loadModels(settings.provider, settings.apiKey || settings.geminiApiKey, settings.customBaseUrl);
+  }, [loadModels, settings.provider, settings.apiKey, settings.geminiApiKey, settings.customBaseUrl]);
 
   // Ensure default profile exists if array is empty
   useEffect(() => {
@@ -617,9 +663,19 @@ export function usePersonaManager(userOverride?: AppUser | null) {
       } else if (newSettings.geminiApiKey !== undefined && newSettings.apiKey === undefined) {
         merged.apiKey = newSettings.geminiApiKey;
       }
+      const hasKey = Boolean((merged.apiKey && merged.apiKey.trim()) || (merged.geminiApiKey && merged.geminiApiKey.trim()));
+      if (hasKey) {
+        if (!merged.model || merged.model === 'gemini-flash' || merged.model.trim() === '') {
+          merged.model = selectBestModel(availableModels, merged.model, merged.provider);
+        }
+      } else {
+        if (merged.provider === 'gemini') {
+          merged.model = 'gemini-3.1-flash-lite';
+        }
+      }
       return merged;
     });
-  }, []);
+  }, [availableModels]);
 
   const clearCurrentChat = useCallback(() => {
     if (activeProfileId) {
@@ -770,14 +826,20 @@ export function usePersonaManager(userOverride?: AppUser | null) {
     try {
       let accumulatedStreaming = '';
 
-      const effectiveApiKey = settings.apiKey || settings.geminiApiKey || '';
+      const effectiveProvider = settings.provider || 'gemini';
+      const effectiveApiKey = (settings.apiKey && settings.apiKey.trim()) || (effectiveProvider === 'gemini' ? settings.geminiApiKey?.trim() || '' : '');
+      const effectiveModel = effectiveProvider === 'gemini'
+        ? (effectiveApiKey ? (settings.model || 'gemini-2.5-flash') : 'gemini-3.5-flash-lite')
+        : settings.model;
 
       const result = await sendChatMessage({
         persona: activePersona,
         userMessage: trimmed,
         activeMemories: injectedMemories,
         apiKey: effectiveApiKey,
-        model: settings.model,
+        model: effectiveModel,
+        provider: effectiveProvider,
+        customBaseUrl: settings.customBaseUrl,
         linkGlobal: false,
         history: updatedWithUser.map((m) => ({ role: m.role, content: m.content })),
         useConversationHistory: settings.useConversationHistory ?? false,
@@ -819,18 +881,47 @@ export function usePersonaManager(userOverride?: AppUser | null) {
       saveConversation(activeProfileId, finalMessages, activeThreadId, threadTitle);
       refreshUserQuota();
 
+      // Skip background automatic fact extraction if chat response was an error
+      if (result.isError) {
+        return;
+      }
+
       // Background Automatic AI Fact Extraction
       const currentProfileId = activeProfileId;
       const currentProfileName = activeProfile?.name || 'Current Profile';
       (async () => {
         try {
-          const extracted = await extractFactsFromChat({
+          const extractionResult = await extractFactsFromChat({
             userMessage: trimmed,
             assistantResponse: result.text,
             existingMemories: memories
               .filter((m) => m.personaId === currentProfileId)
-              .map((m) => m.content),
-            apiKey: effectiveApiKey
+              .map((m) => m.content)
+          });
+
+          const extracted = extractionResult.facts;
+          const telemetry: ExtractionTelemetry = {
+            extractedFacts: extracted,
+            extractionSource: extractionResult.source,
+            extractionModel: extractionResult.modelUsed,
+            extractionWarning: extractionResult.warning
+          };
+
+          // Save extraction telemetry onto the assistant message
+          setConversations((prev) => {
+            const list = prev[currentProfileId] || [];
+            const idx = list.findIndex((m) => m.id === assistantMsg.id);
+            if (idx === -1) return prev;
+            const updated = [...list];
+            updated[idx] = {
+              ...updated[idx],
+              extractionTelemetry: telemetry,
+              generationDetails: updated[idx].generationDetails ? {
+                ...updated[idx].generationDetails!,
+                extractionTelemetry: telemetry
+              } : undefined
+            };
+            return { ...prev, [currentProfileId]: updated };
           });
 
           if (extracted && extracted.length > 0) {
@@ -916,9 +1007,11 @@ export function usePersonaManager(userOverride?: AppUser | null) {
     isSending,
     memories,
     saveConversation,
+    settings.provider,
     settings.apiKey,
     settings.geminiApiKey,
     settings.model,
+    settings.customBaseUrl,
     settings.useConversationHistory,
     userQuota.limitReached,
     userQuota.maxMessages,

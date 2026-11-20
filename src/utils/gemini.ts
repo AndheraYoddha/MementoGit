@@ -1,21 +1,25 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Client-Side LLM Gateway & Streaming Client (gemini.ts)
+ * Memento — Client-Side LLM Gateway & Multi-Provider Streaming Client (gemini.ts)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  *
  * PURPOSE & RESPONSIBILITY:
  * This module orchestrates client-to-server communication for generative AI interactions:
- * 1. Token Exchange: Obtains the authenticated Firebase ID Token via `getCurrentIdToken()`
+ * 1. Secure Token Exchange: Obtains the authenticated Firebase ID Token via `getCurrentIdToken()`
  *    and attaches it as an `Authorization: Bearer <idToken>` HTTP header to every protected call.
- * 2. Real-Time Server-Sent Events (SSE) Streaming: Consumes chunked SSE stream responses (`data: {...}`)
+ * 2. Multi-Provider BYOK Transport: Forwards `provider`, `apiKey`, `customBaseUrl`, and `model` to
+ *    `POST /api/chat` to dispatch across Gemini, Claude, GPT, Grok, Kimi, or custom endpoints.
+ * 3. Real-Time Server-Sent Events (SSE) Streaming: Consumes chunked SSE stream responses (`data: {...}`)
  *    via `ReadableStreamDefaultReader` and UTF-8 decoding, pushing incremental text tokens into
  *    React state via `onStreamChunk`.
- * 3. Quota & Rate Limit Handling: Catches HTTP 429 quota exceptions and displays user-friendly
- *    explanations (advising the user of the 50-message POC quota or BYOK unlock).
- * 4. Context Metadata Extraction: Captures the server's synthesized system instructions, active model
- *    designation, and simulation flags to power the developer Response & Code Inspector modal.
- * 5. Automatic Background Fact Extraction: Dispatches fire-and-forget requests to `/api/extract-facts`
- *    so personal facts and constraints are synthesized into permanent profile memories.
+ * 4. Dynamic Model Discovery & Key Validation: Queries `POST /api/models` to discover provider models
+ *    in real time and validate credentials via `validateProviderApiKey()`.
+ * 5. Single-Call BYOK Fact Extraction (`extractFactsFromChat`): Dispatches fire-and-forget background
+ *    requests to `/api/extract-facts` using ONLY the Firebase auth header and conversation turns.
+ *    User BYOK keys are strictly omitted so the user is never billed for memory extraction.
+ * 6. Quota & Rate Limit Handling: Catches HTTP 429 quota exceptions and displays user-friendly
+ *    explanations (advising the user of the 50-message demo quota or BYOK unlock).
  *
  * ZERO RUNTIME MODIFICATION GUARD:
  * All interfaces, payload schemas, SSE parsing formats, and error handling paths remain intact.
@@ -31,6 +35,8 @@ export interface SendMessageOptions {
   activeMemories: MemoryItem[];
   apiKey?: string;
   model?: string;
+  provider?: LLMProvider;
+  customBaseUrl?: string;
   linkGlobal?: boolean;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   useConversationHistory?: boolean;
@@ -42,29 +48,55 @@ export interface SendMessageResult {
   isSimulated: boolean;
   modelUsed: string;
   systemInstruction?: string;
+  isError?: boolean;
+}
+
+export interface FactExtractionResult {
+  facts: ExtractedFact[];
+  source?: string;
+  modelUsed?: string;
+  warning?: string | null;
 }
 
 /**
- * Validates connection to the server and Gemini API status
+ * Validates connection to the server and provider API status
  */
-export async function validateGeminiApiKey(apiKey?: string): Promise<{ valid: boolean; message: string }> {
-  try {
-    const res = await fetch('/api/status');
-    if (res.ok) {
-      const data = await res.json();
-      if (data.hasServerApiKey) {
-        return { valid: true, message: 'Server-side Gemini API is active and ready for everyone.' };
-      }
-    }
-
-    if (apiKey && apiKey.trim().length > 0) {
-      return { valid: true, message: 'Client BYOK override configured.' };
-    }
-
-    return { valid: true, message: 'Connected to Memento server endpoint.' };
-  } catch (err) {
-    return { valid: false, message: `Server connection error: ${(err as Error).message}` };
+export async function validateProviderApiKey(
+  provider: LLMProvider = 'gemini',
+  apiKey?: string,
+  customBaseUrl?: string
+): Promise<{ valid: boolean; message: string; models?: AvailableModel[] }> {
+  const trimmed = apiKey?.trim();
+  if (!trimmed) {
+    return { valid: false, message: `Please enter a ${provider.toUpperCase()} API key to validate.` };
   }
+
+  try {
+    const res = await fetchAvailableModels(provider, trimmed, customBaseUrl);
+    if (res && Array.isArray(res.models) && res.models.length > 0) {
+      if (provider === 'gemini') {
+        const isUnlocked = res.models.some((m) => m.id !== 'gemini-3.1-flash-lite' || (m.description && !m.description.includes('Locked')));
+        if (!isUnlocked) {
+          return { valid: false, message: 'No chat-compatible models returned for this API key.' };
+        }
+      }
+      return {
+        valid: true,
+        message: `Key verified with ${provider.toUpperCase()} (${res.models.length} models available).`,
+        models: res.models
+      };
+    }
+    return { valid: false, message: `No chat-compatible models returned for ${provider.toUpperCase()}.` };
+  } catch (err) {
+    return { valid: false, message: `API Key validation failed: ${(err as Error).message}` };
+  }
+}
+
+/**
+ * Validates connection to the server and Gemini API status (backward-compatible wrapper)
+ */
+export async function validateGeminiApiKey(apiKey?: string): Promise<{ valid: boolean; message: string; models?: AvailableModel[] }> {
+  return validateProviderApiKey('gemini', apiKey);
 }
 
 /**
@@ -131,7 +163,10 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
         history,
         useConversationHistory: options.useConversationHistory ?? false,
         stream: true,
-        userApiKey: apiKey
+        userApiKey: apiKey,
+        model: options.model,
+        provider: options.provider || 'gemini',
+        customBaseUrl: options.customBaseUrl
       })
     });
 
@@ -146,7 +181,8 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
       const decoder = new TextDecoder('utf-8');
       let accumulatedText = '';
       let isSimulated = false;
-      let modelUsed = 'gemini-flash-latest';
+      let isError = false;
+      let modelUsed = options.model || 'gemini-2.5-flash';
       let systemInstructionReceived: string | undefined = undefined;
       let buffer = '';
 
@@ -171,6 +207,7 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
               }
               if (data.done) {
                 if (data.isSimulated !== undefined) isSimulated = data.isSimulated;
+                if (data.isError !== undefined) isError = Boolean(data.isError);
                 if (data.modelUsed) modelUsed = data.modelUsed;
                 if (data.systemInstruction) systemInstructionReceived = data.systemInstruction;
                 if (data.fullText && !accumulatedText) {
@@ -187,6 +224,7 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
       return {
         text: accumulatedText.trim(),
         isSimulated,
+        isError,
         modelUsed,
         systemInstruction: systemInstructionReceived
       };
@@ -197,19 +235,22 @@ export async function sendChatMessage(options: SendMessageOptions): Promise<Send
     return {
       text: data.text || 'No response generated.',
       isSimulated: Boolean(data.isSimulated),
-      modelUsed: data.modelUsed || 'gemini-flash-latest',
+      isError: Boolean(data.isError),
+      modelUsed: data.modelUsed || options.model || 'gemini-2.5-flash',
       systemInstruction: data.systemInstruction
     };
   } catch (error) {
     console.error('Chat endpoint error:', error);
-    const fallbackText = `⚠️ Error connecting to server endpoint: ${(error as Error).message}`;
+    const rawMsg = (error as Error).message || 'Failed to connect to chat endpoint';
+    const fallbackText = rawMsg.startsWith('⚠️') ? rawMsg : `⚠️ Error connecting to server endpoint: ${rawMsg}`;
     if (onStreamChunk) {
       onStreamChunk(fallbackText);
     }
     return {
       text: fallbackText,
-      isSimulated: true,
-      modelUsed: 'gemini-flash-latest (Offline Fallback)'
+      isSimulated: false,
+      isError: true,
+      modelUsed: options.model || 'gemini-2.5-flash'
     };
   }
 }
@@ -282,7 +323,8 @@ export async function extractFactsFromChat(options: {
   assistantResponse?: string;
   existingMemories?: string[];
   apiKey?: string;
-}): Promise<ExtractedFact[]> {
+  model?: string;
+}): Promise<FactExtractionResult> {
   try {
     const idToken = await getCurrentIdToken();
     const headers: Record<string, string> = {
@@ -298,20 +340,24 @@ export async function extractFactsFromChat(options: {
       body: JSON.stringify({
         userMessage: options.userMessage,
         assistantResponse: options.assistantResponse,
-        existingMemories: options.existingMemories || [],
-        userApiKey: options.apiKey
+        existingMemories: options.existingMemories || []
       })
     });
 
     if (!response.ok) {
-      return [];
+      return { facts: [], source: 'error', warning: `HTTP ${response.status}` };
     }
 
     const data = await response.json();
-    return Array.isArray(data.facts) ? data.facts : [];
+    return {
+      facts: Array.isArray(data.facts) ? data.facts : [],
+      source: data.source || 'ai',
+      modelUsed: data.modelUsed,
+      warning: data.warning || null
+    };
   } catch (err) {
     console.warn('extractFactsFromChat error:', err);
-    return [];
+    return { facts: [], source: 'error', warning: (err as Error).message };
   }
 }
 
@@ -320,7 +366,8 @@ export async function extractFactsFromChat(options: {
  */
 export async function fetchAvailableModels(
   provider: LLMProvider = 'gemini',
-  apiKey?: string
+  apiKey?: string,
+  customBaseUrl?: string
 ): Promise<{ provider: LLMProvider; models: AvailableModel[] }> {
   try {
     const idToken = await getCurrentIdToken();
@@ -333,18 +380,15 @@ export async function fetchAvailableModels(
     const res = await fetch('/api/models', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ provider, apiKey })
+      body: JSON.stringify({ provider, apiKey, customBaseUrl })
     });
-    if (res.ok) {
-      return await res.json();
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error || `API returned status ${res.status}`);
     }
+    return data;
   } catch (err) {
     console.warn('Failed to fetch models from /api/models:', err);
+    throw err;
   }
-  return {
-    provider,
-    models: [
-      { id: 'gemini-3.1-flash-lite', name: 'Default (gemini-3.1-flash-lite)', description: 'Built-in default model' }
-    ]
-  };
 }

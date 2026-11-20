@@ -1,6 +1,7 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Multi-Profile Workspace Dashboard (ProfileDashboard.tsx)
+ * Memento — Multi-Profile Workspace Dashboard (ProfileDashboard.tsx)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  *
  * PURPOSE & RESPONSIBILITY:

@@ -1,15 +1,19 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Authentication & Identity Management Modal (Login.tsx)
+ * Memento — Authentication & Identity Management Modal (Login.tsx)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  *
  * PURPOSE & RESPONSIBILITY:
  * Provides the secure user authentication portal for Memento:
- * 1. Google OAuth Popup: One-click sign-in via `signInWithPopup(auth, googleProvider)`.
- * 2. Email & Password: Account creation and login with Firebase Auth.
- * 3. Password Reset: Dispatches recovery emails via `sendPasswordResetEmail()`.
- * 4. Local Guest Fallback: Provides seamless offline fallback when Firebase keys are not provisioned.
- * 5. State Synchronization: Hands authenticated user credentials back to `usePersonaManager`.
+ * 1. Google OAuth Popup: One-click sign-in via `signInWithPopup(auth, googleProvider)` with
+ *    account selection prompt.
+ * 2. Mandatory 18+ Legal Consent Gate: Enforces terms & privacy policy consent prior to account
+ *    creation and OAuth signup.
+ * 3. Email & Password: Secure account creation and login with Firebase Auth.
+ * 4. Password Reset: Dispatches recovery emails via `sendPasswordResetEmail()`.
+ * 5. Local Guest Fallback: Provides seamless offline fallback when Firebase keys are not provisioned.
+ * 6. State Synchronization: Hands authenticated user credentials back to `usePersonaManager`.
  *
  * ZERO RUNTIME MODIFICATION GUARD:
  * Layout, Tailwind CSS classes, event handlers, and auth routines are strictly preserved.

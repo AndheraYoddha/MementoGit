@@ -1,11 +1,12 @@
 /**
  * =================================================================================================
- * ARCHITECTURE MODULE: Developer Code & Generation Inspector Modal (DevInspectorModal.tsx)
+ * Memento — Developer Code & Generation Inspector Modal (DevInspectorModal.tsx)
+ * Tagline: "Re-live your memories through a different lens"
  * =================================================================================================
  *
  * PURPOSE & RESPONSIBILITY:
  * Provides absolute visibility and auditability into how Memento generates responses:
- * 1. Code Tab: Displays the exact executable Node.js + @google/genai SDK snippet used by `server.ts`.
+ * 1. Code Tab: Displays the exact executable Node.js SDK snippet used by `server.ts` or `providerGateway.ts`.
  * 2. Prompt Tab: Exposes the full synthesized system instruction, memory boundaries, and user prompt.
  * 3. Fact Extractor Tab: Reveals the two-tier background fact extraction architecture
  *    (lightweight Flash LLM extraction + client heuristic fallback).
@@ -96,6 +97,12 @@ for await (const chunk of responseStream) {
   process.stdout.write(chunk.text || '');
 }`;
 
+  const extractionTelemetry = message.extractionTelemetry || message.generationDetails?.extractionTelemetry;
+  const extractionModelUsed = extractionTelemetry?.extractionModel || 'gemini-3.5-flash-lite';
+  const extractionSource = extractionTelemetry?.extractionSource || 'ai';
+  const extractionWarning = extractionTelemetry?.extractionWarning;
+  const extractedFactsList = extractionTelemetry?.extractedFacts || [];
+
   // Extraction Pipeline Code Snippet
   const extractionCodeSnippet = `// Memento Background Automatic Fact Extraction Pipeline
 // Runs asynchronously after assistant response (Does not consume demo quota)
@@ -109,7 +116,7 @@ Existing Profile Memories: ${JSON.stringify(message.appliedMemories || [])}
 Output format: {"facts": [{"content": "...", "category": "stack"|"preference"|"constraint"|"project"|"fact", "tags": [...]}]}\`;
 
 const response = await ai.models.generateContent({
-  model: 'gemini-2.0-flash',
+  model: '${extractionModelUsed}',
   contents: [{ role: 'user', parts: [{ text: extractionPrompt }] }],
   config: {
     responseMimeType: 'application/json',
@@ -136,6 +143,7 @@ const { facts } = JSON.parse(response.text || '{"facts": []}');
         topP: details?.topP ?? 0.95,
         model: modelName
       },
+      extractionTelemetry: extractionTelemetry || null,
       responseContent: message.content
     },
     null,
@@ -326,6 +334,42 @@ const { facts } = JSON.parse(response.text || '{"facts": []}');
                   )}
                 </button>
               </div>
+
+              {/* Extraction Telemetry Banner */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded-xl bg-gray-50 border border-gray-200 text-xs text-gray-700">
+                <div>
+                  <span className="text-gray-400 block text-[10px] uppercase font-mono">Model Engine</span>
+                  <span className="font-mono font-medium text-gray-900">{extractionModelUsed}</span>
+                </div>
+                <div>
+                  <span className="text-gray-400 block text-[10px] uppercase font-mono">Extraction Source</span>
+                  <span className="font-medium text-gray-900 capitalize">{extractionSource}</span>
+                </div>
+                <div>
+                  <span className="text-gray-400 block text-[10px] uppercase font-mono">Facts Learned</span>
+                  <span className="font-medium text-gray-900">{extractedFactsList.length}</span>
+                </div>
+              </div>
+
+              {extractionWarning && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                  <span className="font-semibold">Notice:</span> {extractionWarning}
+                </div>
+              )}
+
+              {extractedFactsList.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+                  <div className="font-semibold text-emerald-800">Learned Memory Facts:</div>
+                  <ul className="list-disc list-inside space-y-0.5 text-[11.5px]">
+                    {extractedFactsList.map((f, idx) => (
+                      <li key={idx}>
+                        <span className="font-medium">[{f.category.toUpperCase()}]</span> {f.content}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="text-xs text-gray-600 leading-relaxed">
                 After the assistant finishes responding, this lightweight background task analyzes what you said, extracts new permanent rules or preferences, deduplicates them against your existing memory bank, and saves them into <strong>{activeProfile?.name || 'Personal'}</strong>.
               </div>

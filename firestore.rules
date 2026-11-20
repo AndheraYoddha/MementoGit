@@ -12,53 +12,58 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Payload validation: limit individual writes to 64KB
-    function isValidPayload() {
-      return request.resource.size() < 64 * 1024;
-    }
-
     // Users collection: stores quota and metadata
     match /users/{userId} {
-      // User can read their own quota record
-      allow read: if isOwner(userId);
+      // User can read and delete their own user document
+      allow read, delete: if isOwner(userId);
       
       // User cannot overwrite or tamper with messageCount or system fields from the client
       // Only server-side Firebase Admin SDK can increment messageCount
-      allow create: if isOwner(userId) && isValidPayload() && 
+      allow create: if isOwner(userId) && request.resource.data.keys().size() <= 50 && 
         (!request.resource.data.keys().hasAny(['messageCount', 'adminRole']));
         
-      allow update: if isOwner(userId) && isValidPayload() && 
+      allow update: if isOwner(userId) && request.resource.data.keys().size() <= 50 && 
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['messageCount', 'adminRole']));
-        
-      allow delete: if isOwner(userId);
 
       // Subcollections: user profiles, memories, threads, and chats
       match /profiles/{profileId} {
-        allow read, write: if isOwner(userId) && isValidPayload();
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
 
         match /threads/{threadId} {
-          allow read, write: if isOwner(userId) && isValidPayload();
+          allow read, delete: if isOwner(userId);
+          allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
         }
 
         match /memories/{memoryId} {
-          allow read, write: if isOwner(userId) && isValidPayload();
+          allow read, delete: if isOwner(userId);
+          allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
         }
 
         match /{allChildren=**} {
-          allow read, write: if isOwner(userId) && isValidPayload();
+          allow read, delete: if isOwner(userId);
+          allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
         }
       }
 
       match /global_memories/{memId} {
-        allow read, write: if isOwner(userId) && isValidPayload();
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
       }
 
       match /memories/{memoryId} {
-        allow read, write: if isOwner(userId) && isValidPayload();
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
+      }
+
+      match /threads/{threadId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
       }
 
       match /chats/{chatId} {
-        allow read, write: if isOwner(userId) && isValidPayload();
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && request.resource.data.keys().size() <= 50;
       }
     }
 
