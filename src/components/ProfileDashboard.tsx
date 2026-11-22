@@ -121,13 +121,13 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
 
   return (
     <div className="flex-1 flex flex-col justify-center items-center px-4 sm:px-6 py-12 bg-white selection:bg-gray-200">
-      <div className="max-w-4xl w-full mx-auto space-y-10 text-center">
+      <div className="max-w-5xl 2xl:max-w-6xl w-full mx-auto space-y-10 sm:space-y-12 text-center">
         {/* Title & Subtitle */}
         <div className="space-y-3">
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-gray-900">
+          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-gray-900">
             Who's chatting?
           </h1>
-          <p className="text-sm sm:text-base text-gray-500 max-w-md mx-auto">
+          <p className="text-sm sm:text-base lg:text-lg text-gray-500 max-w-md lg:max-w-lg mx-auto">
             Choose a profile to enter its isolated memory workspace.
           </p>
 
@@ -144,7 +144,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
         </div>
 
         {/* Netflix-Style Profile Grid */}
-        <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-8 max-w-2xl mx-auto">
+        <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-8 lg:gap-10 max-w-4xl 2xl:max-w-5xl mx-auto">
           {/* Render Existing Profiles */}
           {profiles.map((profile) => {
             const memoryCount = getProfileMemoryCount(profile.id);
@@ -159,7 +159,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                     onSelectProfile(profile.id);
                   }
                 }}
-                className={`group relative flex flex-col items-center w-40 sm:w-44 p-5 rounded-2xl border transition-all duration-200 ${
+                className={`group relative flex flex-col items-center w-40 sm:w-48 xl:w-56 2xl:w-64 p-5 sm:p-6 rounded-2xl border transition-all duration-200 ${
                   isConfirmingDelete
                     ? 'border-red-300 bg-red-50/50'
                     : 'border-gray-200 bg-[#f7f7f8] hover:bg-white hover:border-gray-400 hover:shadow-md cursor-pointer'
@@ -194,7 +194,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                 </div>
 
                 {/* Avatar Icon Box */}
-                <div className="w-20 h-20 rounded-2xl bg-white border border-gray-200/90 shadow-xs flex items-center justify-center text-4xl mb-4 group-hover:scale-105 transition-transform duration-200 select-none">
+                <div className="w-20 h-20 xl:w-24 xl:h-24 rounded-2xl bg-white border border-gray-200/90 shadow-xs flex items-center justify-center text-4xl xl:text-5xl mb-4 group-hover:scale-105 transition-transform duration-200 select-none">
                   {profile.emoji}
                 </div>
 
@@ -233,7 +233,7 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
                   </form>
                 ) : (
                   <div className="w-full text-center">
-                    <span className="text-base font-semibold text-gray-900 truncate block">
+                    <span className="text-base xl:text-lg font-semibold text-gray-900 truncate block">
                       {profile.name}
                     </span>
                   </div>
@@ -283,25 +283,25 @@ export const ProfileDashboard: React.FC<ProfileDashboardProps> = ({
             <button
               type="button"
               onClick={handleStartAdd}
-              className="flex flex-col items-center justify-center w-40 sm:w-44 h-48 sm:h-52 p-5 rounded-2xl border-2 border-dashed border-gray-300 hover:border-gray-500 hover:bg-gray-50/70 text-gray-500 hover:text-gray-900 transition-all duration-200 group cursor-pointer"
+              className="flex flex-col items-center justify-center w-40 sm:w-48 xl:w-56 2xl:w-64 min-h-[13.5rem] sm:min-h-[15rem] xl:min-h-[16.5rem] p-5 sm:p-6 rounded-2xl border-2 border-dashed border-gray-300 hover:border-gray-500 hover:bg-gray-50/70 text-gray-500 hover:text-gray-900 transition-all duration-200 group cursor-pointer"
             >
-              <div className="w-16 h-16 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center mb-3 group-hover:scale-105 group-hover:bg-white transition-all shadow-xs">
-                <Plus className="w-7 h-7 text-gray-600 group-hover:text-gray-900" />
+              <div className="w-16 h-16 xl:w-20 xl:h-20 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center mb-3 group-hover:scale-105 group-hover:bg-white transition-all shadow-xs">
+                <Plus className="w-7 h-7 xl:w-8 xl:h-8 text-gray-600 group-hover:text-gray-900" />
               </div>
-              <span className="text-sm font-semibold text-gray-800">Add Profile</span>
+              <span className="text-sm xl:text-base font-semibold text-gray-800">Add Profile</span>
               <span className="text-[11px] text-gray-400 mt-1 font-mono">
                 Slot {profiles.length + 1} of {POC_MAX_PROFILES}
               </span>
             </button>
           ) : (
             <div
-              className="flex flex-col items-center justify-center w-40 sm:w-44 h-48 sm:h-52 p-5 rounded-2xl border border-gray-200 bg-gray-50/80 text-gray-400 cursor-not-allowed select-none"
+              className="flex flex-col items-center justify-center w-40 sm:w-48 xl:w-56 2xl:w-64 min-h-[13.5rem] sm:min-h-[15rem] xl:min-h-[16.5rem] p-5 sm:p-6 rounded-2xl border border-gray-200 bg-gray-50/80 text-gray-400 cursor-not-allowed select-none"
               title="PoC Limit Reached (2/2 Profiles). Delete an existing profile to create another."
             >
-              <div className="w-12 h-12 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center mb-2">
-                <Lock className="w-5 h-5 text-gray-400" />
+              <div className="w-12 h-12 xl:w-16 xl:h-16 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center mb-2 xl:mb-3">
+                <Lock className="w-5 h-5 xl:w-6 xl:h-6 text-gray-400" />
               </div>
-              <span className="text-xs font-semibold text-gray-600 text-center">
+              <span className="text-xs xl:text-sm font-semibold text-gray-600 text-center">
                 PoC Limit Reached
               </span>
               <span className="text-[10px] text-gray-400 mt-1 text-center font-mono">

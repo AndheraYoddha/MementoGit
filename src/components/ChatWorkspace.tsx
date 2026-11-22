@@ -50,6 +50,7 @@ import {
   ExtractedFact,
   ConversationThread
 } from '../types';
+import { DRAFT_THREAD_ID } from '../hooks/usePersonaManager';
 import { stripMarkdown } from '../lib/personaLogic';
 import { DevInspectorModal } from './DevInspectorModal';
 
@@ -98,7 +99,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   activeProfile,
   messages,
   threads = [],
-  activeThreadId = 'main',
+  activeThreadId = DRAFT_THREAD_ID,
   onSelectThread,
   onCreateThread,
   onDeleteThread,
@@ -122,12 +123,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedDevMessage, setSelectedDevMessage] = useState<ChatMessage | null>(null);
   const [expandedMemoryMsgIds, setExpandedMemoryMsgIds] = useState<Record<string, boolean>>({});
-  const [isThreadsPanelOpen, setIsThreadsPanelOpen] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return window.innerWidth >= 1024;
-    }
-    return true;
-  });
+  const [isThreadsPanelOpen, setIsThreadsPanelOpen] = useState(false);
   const [toasts, setToasts] = useState<MemoryToastItem[]>([]);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -250,11 +246,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, [activeMemories, activePersona]);
 
   const activeThread = useMemo(() => {
-    return threads.find((t) => t.id === activeThreadId) || threads[0];
+    if (activeThreadId === DRAFT_THREAD_ID) return null;
+    return threads.find((t) => t.id === activeThreadId) || null;
   }, [threads, activeThreadId]);
 
   return (
-    <div className="flex-1 flex overflow-hidden relative bg-white h-[calc(100vh-3.5rem)]">
+    <div className="flex-1 min-h-0 flex overflow-hidden relative bg-white h-full">
       {/* Left-Hand Collapsible Conversations Panel */}
       {isThreadsPanelOpen && (
         <div className="fixed inset-0 z-40 lg:relative lg:inset-auto flex">
@@ -263,8 +260,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             className="fixed inset-0 bg-black/20 lg:hidden"
             onClick={() => setIsThreadsPanelOpen(false)}
           />
-          <aside className="relative mr-auto lg:mr-0 w-72 sm:w-80 shrink-0 border-r border-gray-200 bg-[#fafafa] flex flex-col h-full z-40 shadow-xl lg:shadow-none animate-in slide-in-from-left duration-150">
-            {/* Sticky Conversations Header with + New Chat */}
+          <aside className="relative mr-auto lg:mr-0 w-72 sm:w-80 2xl:w-96 shrink-0 border-r border-gray-200 bg-[#fafafa] flex flex-col h-full z-40 shadow-xl lg:shadow-none animate-in slide-in-from-left duration-150">
+            {/* Sticky Conversations Header */}
             <div className="p-3.5 border-b border-gray-200 flex items-center justify-between bg-white shrink-0 sticky top-0 z-10">
               <div className="flex items-center gap-1.5">
                 <MessageSquare className="w-4 h-4 text-gray-700" />
@@ -273,28 +270,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   {threads.length}
                 </span>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const newId = onCreateThread?.(`Chat ${threads.length + 1}`);
-                    if (newId && onSelectThread) onSelectThread(newId);
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-medium transition cursor-pointer min-h-[44px]"
-                  title="Start a new conversation thread"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>New Chat</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsThreadsPanelOpen(false)}
-                  className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
-                  title="Close Conversations Panel"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setIsThreadsPanelOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+                title="Close Conversations Panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
             {/* Independent Scrollable Thread List */}
@@ -326,7 +309,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    {thread.id !== 'main' && onDeleteThread && (
+                    {onDeleteThread && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -374,7 +357,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => {
-                const newId = onCreateThread?.(`Chat ${threads.length + 1}`);
+                const newId = onCreateThread?.();
                 if (newId && onSelectThread) onSelectThread(newId);
               }}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 border border-gray-200 text-gray-800 text-xs font-medium transition cursor-pointer min-h-[44px]"
@@ -393,19 +376,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div className="flex items-center gap-1.5 min-w-0 truncate text-xs text-gray-700">
             <span className="text-base select-none shrink-0">{activePersona.emoji}</span>
             <span className="font-semibold text-gray-900 truncate">{activePersona.name}</span>
-            {activeThread && (
-              <>
-                <span className="text-gray-400 select-none">/</span>
-                <span className="text-[11px] text-gray-500 font-mono truncate">
-                  {activeThread.title}
-                </span>
-              </>
-            )}
+            <span className="text-gray-400 select-none">/</span>
+            <span className="text-[11px] text-gray-500 font-mono truncate">
+              {activeThread ? activeThread.title : 'New Chat'}
+            </span>
           </div>
         </div>
 
         {/* Messages Feed */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6 w-full max-w-6xl mx-auto">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6 w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto">
           {/* Welcome Intro if empty */}
           {messages.length === 0 && (
             <div className="my-8 sm:my-12 p-6 sm:p-8 rounded-2xl bg-gray-50 border border-gray-200 text-center space-y-3">
@@ -445,10 +424,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                 {/* Message Bubble */}
                 <div
-                  className={`relative rounded-2xl p-4 text-sm leading-relaxed ${
+                  className={`relative rounded-2xl p-4 text-sm lg:text-[15px] leading-relaxed ${
                     isUser
-                      ? 'bg-gray-100 text-gray-900 rounded-tr-sm border border-gray-200 max-w-[88%] sm:max-w-2xl'
-                      : 'bg-[#f7f7f8] text-gray-900 rounded-tl-sm border border-gray-200/80 shadow-xs max-w-[95%] sm:max-w-5xl'
+                      ? 'bg-gray-100 text-gray-900 rounded-tr-sm border border-gray-200 max-w-[88%] sm:max-w-2xl lg:max-w-3xl'
+                      : 'bg-[#f7f7f8] text-gray-900 rounded-tl-sm border border-gray-200/80 shadow-xs max-w-[95%] sm:max-w-5xl lg:max-w-6xl'
                   }`}
                 >
                   {/* Top metadata for AI message */}
@@ -488,7 +467,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   )}
 
                   {/* Clean Plain-Text Message Body (no raw markdown formatting in bubbles) */}
-                  <div className="whitespace-pre-wrap font-sans space-y-2 text-gray-900 leading-relaxed text-sm">
+                  <div className="whitespace-pre-wrap font-sans space-y-2 text-gray-900 leading-relaxed text-sm lg:text-[15px]">
                     {displayContent}
                   </div>
 
@@ -564,7 +543,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <Bot className="w-3.5 h-3.5 animate-pulse" />
               </div>
 
-              <div className="rounded-2xl p-4 bg-[#f7f7f8] border border-gray-200 text-gray-900 rounded-tl-sm shadow-xs space-y-2 max-w-[95%] sm:max-w-5xl w-full">
+              <div className="rounded-2xl p-4 bg-[#f7f7f8] border border-gray-200 text-gray-900 rounded-tl-sm shadow-xs space-y-2 max-w-[95%] sm:max-w-5xl lg:max-w-6xl w-full">
                 <div className="flex items-center justify-between text-xs text-gray-500 pb-2 border-b border-gray-200">
                   <span className="flex items-center gap-1.5 font-medium text-gray-800">
                     <Sparkles className="w-3 h-3 text-gray-500 animate-spin" />
@@ -575,7 +554,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </span>
                 </div>
 
-                <div className="whitespace-pre-wrap font-sans text-sm text-gray-900 leading-relaxed">
+                <div className="whitespace-pre-wrap font-sans text-sm lg:text-[15px] text-gray-900 leading-relaxed">
                   {streamingText ? (
                     stripMarkdown(streamingText)
                   ) : (
@@ -595,7 +574,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
         {/* Dynamic Starter Prompts (Visible ONLY when thread has no messages) */}
         {messages.length === 0 && (
-          <div className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+          <div className="w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-8 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
             <span className="text-[10px] text-gray-400 font-semibold uppercase tracking-wider shrink-0 flex items-center gap-1">
               <Lightbulb className="w-3 h-3 text-amber-500" /> Prompts:
             </span>
@@ -613,7 +592,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         )}
 
         {/* Bottom-Pinned Chat Input Bar */}
-        <div className="p-4 sm:p-8 pt-1 w-full max-w-6xl mx-auto shrink-0">
+        <div className="p-4 sm:p-8 pt-1 w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto shrink-0">
           <form
             onSubmit={handleSend}
             className="relative rounded-2xl bg-white border border-gray-300 shadow-xs focus-within:border-gray-500 focus-within:ring-1 focus-within:ring-gray-400 transition"
@@ -630,7 +609,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   ? `Demo limit reached (${userQuota.maxMessages}/${userQuota.maxMessages} messages used). Thank you for testing Memento!`
                   : `Message ${activePersona.name} (Enter to send, Shift+Enter for newline)...`
               }
-              className="w-full rounded-2xl bg-transparent p-3.5 pb-12 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none resize-none font-sans disabled:opacity-60 disabled:cursor-not-allowed"
+              className="w-full rounded-2xl bg-transparent p-3.5 pb-12 text-sm lg:text-[15px] text-gray-900 placeholder:text-gray-400 focus:outline-none resize-none font-sans disabled:opacity-60 disabled:cursor-not-allowed"
             />
 
             {/* Input Bar Sub-Toolbar */}

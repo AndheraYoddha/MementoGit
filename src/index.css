@@ -1,5 +1,16 @@
 @import "tailwindcss";
 
+@media (min-width: 1920px) {
+  html {
+    font-size: 17px;
+  }
+}
+@media (min-width: 2400px) {
+  html {
+    font-size: 18.5px;
+  }
+}
+
 @layer base {
   * {
     border-color: #e5e5e5;

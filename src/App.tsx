@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { usePersonaManager } from './hooks/usePersonaManager';
 import { Header } from './components/Header';
 import { ProfileDashboard } from './components/ProfileDashboard';
@@ -12,19 +12,36 @@ import { MemoryDrawer } from './components/MemoryDrawer';
 import { BYOKModal } from './components/BYOKModal';
 import { Login } from './components/Login';
 import { LegalDocs } from './components/LegalDocs';
+import { InfoPages } from './components/InfoPages';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { doc, getDoc, collection, getDocs } from 'firebase/firestore';
 import {
   auth,
+  db,
   signOut,
   onAuthStateChanged,
-  getStoredMockUser,
   setStoredMockUser,
-  type AppUser
+  getKnownAccounts,
+  upsertKnownAccount,
+  removeKnownAccount,
+  detectAuthProvider,
+  type AppUser,
+  type User,
+  type KnownAccount
 } from './lib/firebaseConfig';
 import { WifiOff } from 'lucide-react';
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<AppUser | null>(() => getStoredMockUser());
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
+  const [hasConfirmedAccount, setHasConfirmedAccount] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [knownAccounts, setKnownAccounts] = useState<KnownAccount[]>(() => getKnownAccounts());
+  const [isVerifyingAccounts, setIsVerifyingAccounts] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return getKnownAccounts().length > 0;
+    }
+    return false;
+  });
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [currentPath, setCurrentPath] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -33,12 +50,81 @@ export default function App() {
     return '/';
   });
 
+  const handleRemoveKnownAccount = useCallback((uid: string) => {
+    removeKnownAccount(uid);
+    try {
+      localStorage.removeItem(`memento_settings_${uid}`);
+    } catch {
+      // Ignore storage cleanup error
+    }
+    setKnownAccounts(getKnownAccounts());
+  }, []);
+
+  // Prune deleted/disabled accounts on startup via backend verification endpoint
+  useEffect(() => {
+    const stored = getKnownAccounts();
+    if (stored.length === 0) {
+      setIsVerifyingAccounts(false);
+      return;
+    }
+
+    const verifyStoredAccounts = async () => {
+      try {
+        const uids = stored.map((a) => a.uid).slice(0, 10);
+        const res = await fetch('/api/accounts/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uids })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.verified && Array.isArray(data.validUids)) {
+            const validSet = new Set(data.validUids);
+            let modified = false;
+            for (const acc of stored) {
+              if (!validSet.has(acc.uid)) {
+                removeKnownAccount(acc.uid);
+                modified = true;
+              }
+            }
+            if (modified) {
+              setKnownAccounts(getKnownAccounts());
+            }
+
+            if (auth && auth.currentUser && !validSet.has(auth.currentUser.uid)) {
+              try {
+                await signOut(auth);
+              } catch {}
+              setStoredMockUser(null);
+              setFirebaseUser(null);
+              setCurrentUser(null);
+              setHasConfirmedAccount(false);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to verify accounts on load (possibly offline):', err);
+      } finally {
+        setIsVerifyingAccounts(false);
+      }
+    };
+
+    verifyStoredAccounts();
+  }, []);
+
   useEffect(() => {
     const handleLocationChange = () => {
       setCurrentPath(window.location.pathname);
     };
     window.addEventListener('popstate', handleLocationChange);
     return () => window.removeEventListener('popstate', handleLocationChange);
+  }, []);
+
+  const navigateToPath = useCallback((path: string) => {
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', path);
+      setCurrentPath(path);
+    }
   }, []);
 
   const {
@@ -84,7 +170,7 @@ export default function App() {
     isSyncingData,
     refreshMemoriesFromCloud,
     availableModels
-  } = usePersonaManager(currentUser);
+  } = usePersonaManager(hasConfirmedAccount ? currentUser : null);
 
   const isOnline = useOnlineStatus();
   const isUserBYOK = Boolean(
@@ -96,28 +182,108 @@ export default function App() {
   // Listen for real Firebase auth state changes
   useEffect(() => {
     if (!auth) return;
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
-        const appUser: AppUser = {
-          uid: fbUser.uid,
-          email: fbUser.email,
-          displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Memento User',
-          photoURL: fbUser.photoURL,
-          isMockUser: false
-        };
-        setCurrentUser(appUser);
-        setStoredMockUser(appUser);
+        try {
+          await fbUser.getIdToken(true);
+        } catch (tokenErr: unknown) {
+          const code = (tokenErr as { code?: string })?.code;
+          if (
+            code === 'auth/user-not-found' ||
+            code === 'auth/user-disabled' ||
+            code === 'auth/user-token-expired'
+          ) {
+            removeKnownAccount(fbUser.uid);
+            setKnownAccounts(getKnownAccounts());
+            if (auth) {
+              try {
+                await signOut(auth);
+              } catch {}
+            }
+            setFirebaseUser(null);
+            setStoredMockUser(null);
+            setCurrentUser(null);
+            setHasConfirmedAccount(false);
+            return;
+          }
+        }
+      }
+
+      setFirebaseUser(fbUser);
+      if (fbUser && !hasConfirmedAccount) {
+        if (db) {
+          try {
+            const userDocSnap = await getDoc(doc(db, 'users', fbUser.uid));
+            let isRegistered = false;
+            if (userDocSnap.exists() && userDocSnap.data()?.consentAcceptedAt) {
+              isRegistered = true;
+            } else {
+              const profilesSnap = await getDocs(collection(db, 'users', fbUser.uid, 'profiles'));
+              if (!profilesSnap.empty) {
+                isRegistered = true;
+              }
+            }
+            if (isRegistered) {
+              upsertKnownAccount({
+                uid: fbUser.uid,
+                email: fbUser.email || '',
+                displayName: fbUser.displayName,
+                photoURL: fbUser.photoURL,
+                provider: detectAuthProvider(fbUser),
+                lastUsedAt: new Date().toISOString()
+              });
+              setKnownAccounts(getKnownAccounts());
+            }
+          } catch (err) {
+            console.warn('Error checking registered status on auth state recovery:', err);
+          }
+        }
+      }
+      if (!fbUser) {
+        setStoredMockUser(null);
+        setCurrentUser(null);
+        setHasConfirmedAccount(false);
       }
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [hasConfirmedAccount]);
 
-  const handleLoginSuccess = (user: AppUser) => {
+  const handleLoginSuccess = useCallback((user: AppUser) => {
+    const resolvedProvider = user.provider || (auth?.currentUser ? detectAuthProvider(auth.currentUser) : (user.photoURL ? 'google' : 'password'));
+    upsertKnownAccount({
+      uid: user.uid,
+      email: user.email || '',
+      displayName: user.displayName,
+      photoURL: user.photoURL,
+      provider: resolvedProvider,
+      lastUsedAt: new Date().toISOString()
+    });
+    setKnownAccounts(getKnownAccounts());
+    setHasConfirmedAccount(true);
     setCurrentUser(user);
     setStoredMockUser(user);
+    selectProfile(null);
     setShowLoginModal(false);
-  };
+  }, [selectProfile]);
+
+  const handleConfirmExistingSession = useCallback((user: AppUser) => {
+    const resolvedProvider = user.provider || (auth?.currentUser ? detectAuthProvider(auth.currentUser) : (user.photoURL ? 'google' : 'password'));
+    upsertKnownAccount({
+      uid: user.uid,
+      email: user.email || '',
+      displayName: user.displayName,
+      photoURL: user.photoURL,
+      provider: resolvedProvider,
+      lastUsedAt: new Date().toISOString()
+    });
+    setKnownAccounts(getKnownAccounts());
+    setHasConfirmedAccount(true);
+    setCurrentUser(user);
+    setStoredMockUser(user);
+    selectProfile(null);
+    setShowLoginModal(false);
+  }, [selectProfile]);
 
   const handleSignOut = async () => {
     if (auth) {
@@ -127,8 +293,10 @@ export default function App() {
         // Safe ignore
       }
     }
+    setHasConfirmedAccount(false);
     setStoredMockUser(null);
     setCurrentUser(null);
+    selectProfile(null);
   };
 
   // Public standalone legal document routes (/terms & /privacy) without requiring login
@@ -138,28 +306,52 @@ export default function App() {
       <LegalDocs
         initialTab={normalizedPath === '/privacy' ? 'privacy' : 'terms'}
         mode="page"
-        onClose={() => {
-          if (typeof window !== 'undefined') {
-            window.history.pushState(null, '', '/');
-            setCurrentPath('/');
-          }
-        }}
-        onTabChange={(tab) => {
-          const nextPath = tab === 'privacy' ? '/privacy' : '/terms';
-          if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
-            window.history.pushState(null, '', nextPath);
-            setCurrentPath(nextPath);
-          }
-        }}
+        isLoggedIn={Boolean(currentUser && hasConfirmedAccount)}
+        onClose={() => navigateToPath('/')}
+        onTabChange={(tab) => navigateToPath(tab === 'privacy' ? '/privacy' : '/terms')}
+        onNavigate={navigateToPath}
       />
     );
   }
 
-  // If user is not authenticated, show the Login page
-  if (!currentUser) {
+  // Public standalone info routes (/about, /faq, /support) without requiring login
+  if (normalizedPath === '/about' || normalizedPath === '/faq' || normalizedPath === '/support') {
+    const tabMap: Record<string, 'about' | 'faq' | 'support'> = {
+      '/about': 'about',
+      '/faq': 'faq',
+      '/support': 'support'
+    };
+    return (
+      <InfoPages
+        initialTab={tabMap[normalizedPath] || 'about'}
+        isLoggedIn={Boolean(currentUser && hasConfirmedAccount)}
+        onClose={() => navigateToPath('/')}
+        onTabChange={(tab) => navigateToPath(`/${tab}`)}
+        onNavigate={navigateToPath}
+      />
+    );
+  }
+
+  // Loading spinner while verifying accounts so deleted account cards never flash
+  if (isVerifyingAccounts && !currentUser) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center">
+        <div className="w-8 h-8 border-2 border-purple-600 border-t-transparent rounded-full animate-spin mb-3" />
+        <p className="text-sm text-gray-500 font-medium">Loading Memento...</p>
+      </div>
+    );
+  }
+
+  // If user is not authenticated or has not confirmed account, show Login page / Account Chooser
+  if (!currentUser || !hasConfirmedAccount) {
     return (
       <Login
         onLoginSuccess={handleLoginSuccess}
+        knownAccounts={knownAccounts}
+        activeFirebaseUser={firebaseUser}
+        onConfirmExistingSession={handleConfirmExistingSession}
+        onRemoveAccount={handleRemoveKnownAccount}
+        onNavigate={navigateToPath}
       />
     );
   }
@@ -174,8 +366,10 @@ export default function App() {
     );
   }
 
+  const isInsideActiveProfile = Boolean(activeProfileId && activeProfile);
+
   return (
-    <div className="min-h-screen bg-white text-gray-900 flex flex-col font-sans selection:bg-gray-200 selection:text-gray-900">
+    <div className={`${isInsideActiveProfile ? 'h-screen overflow-hidden' : 'min-h-screen'} bg-white text-gray-900 flex flex-col font-sans selection:bg-gray-200 selection:text-gray-900`}>
       {/* Offline Toast Banner */}
       {!isOnline && (
         <div className="bg-amber-100 border-b border-amber-200 text-amber-900 px-4 py-1 text-xs font-medium flex items-center justify-center gap-2 sticky top-0 z-50">
@@ -197,6 +391,7 @@ export default function App() {
         onSignOut={handleSignOut}
         onOpenLogin={() => setShowLoginModal(true)}
         userQuota={userQuota}
+        onNavigate={navigateToPath}
       />
 
       {/* Gated View: Dashboard (when activeProfileId === null) vs Chat Workspace */}
@@ -210,7 +405,7 @@ export default function App() {
           getProfileMemoryCount={getProfileMemoryCount}
         />
       ) : (
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex min-h-0 overflow-hidden">
           <ChatWorkspace
             activePersona={activePersona}
             activeProfile={activeProfile}
@@ -278,7 +473,14 @@ export default function App() {
             >
               ✕
             </button>
-            <Login onLoginSuccess={handleLoginSuccess} />
+            <Login
+              onLoginSuccess={handleLoginSuccess}
+              knownAccounts={knownAccounts}
+              activeFirebaseUser={firebaseUser}
+              onConfirmExistingSession={handleConfirmExistingSession}
+              onRemoveAccount={handleRemoveKnownAccount}
+              onNavigate={navigateToPath}
+            />
           </div>
         </div>
       )}

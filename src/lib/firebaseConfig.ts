@@ -35,19 +35,27 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  getAdditionalUserInfo,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   signOut,
   onAuthStateChanged,
   type User,
-  type Auth
+  type Auth,
+  type UserCredential
 } from 'firebase/auth';
 
+const isWebHosting = typeof window !== 'undefined' && window.location.hostname.endsWith('.web.app');
+
 // Real Firebase Web SDK Configuration from environment variables
+// Note: When running on Firebase Hosting (*.web.app), we use window.location.hostname as the authDomain
+// to enable same-origin /__/auth/handler redirects, preventing Safari ITP and Chrome third-party cookie loss.
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'memento-7d7c1.firebaseapp.com',
+  authDomain: isWebHosting
+    ? window.location.hostname
+    : (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'memento-7d7c1.firebaseapp.com'),
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'memento-7d7c1',
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'memento-7d7c1.firebasestorage.app',
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '549440688582',
@@ -87,6 +95,7 @@ export {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  getAdditionalUserInfo,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -95,12 +104,93 @@ export {
   type User
 };
 
+let cachedRedirectPromise: Promise<UserCredential | null> | null = null;
+export function getRedirectResultOnce(): Promise<UserCredential | null> {
+  if (!auth) return Promise.resolve(null);
+  if (!cachedRedirectPromise) {
+    cachedRedirectPromise = getRedirectResult(auth);
+  }
+  return cachedRedirectPromise;
+}
+
+export function createGoogleProvider(loginHint?: string): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  const customParams: Record<string, string> = { prompt: 'select_account' };
+  if (loginHint) {
+    customParams.login_hint = loginHint;
+  }
+  provider.setCustomParameters(customParams);
+  return provider;
+}
+
+export interface KnownAccount {
+  uid: string;
+  email: string;
+  displayName: string | null;
+  photoURL: string | null;
+  provider: 'google' | 'password';
+  lastUsedAt: string;
+}
+
+const KNOWN_ACCOUNTS_STORAGE_KEY = 'memento_known_accounts';
+
+export function getKnownAccounts(): KnownAccount[] {
+  try {
+    const raw = localStorage.getItem(KNOWN_ACCOUNTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage parse error
+  }
+  return [];
+}
+
+export function upsertKnownAccount(account: KnownAccount): void {
+  try {
+    const accounts = getKnownAccounts();
+    const normEmail = (account.email || '').trim().toLowerCase();
+    const filtered = accounts.filter((a) => {
+      if (a.uid === account.uid) return false;
+      if (normEmail && (a.email || '').trim().toLowerCase() === normEmail) return false;
+      return true;
+    });
+    filtered.unshift({
+      ...account,
+      lastUsedAt: account.lastUsedAt || new Date().toISOString()
+    });
+    localStorage.setItem(KNOWN_ACCOUNTS_STORAGE_KEY, JSON.stringify(filtered));
+  } catch {
+    // Ignore storage write error
+  }
+}
+
+export function removeKnownAccount(uid: string): void {
+  try {
+    const accounts = getKnownAccounts().filter((a) => a.uid !== uid);
+    localStorage.setItem(KNOWN_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
+  } catch {
+    // Ignore storage write error
+  }
+}
+
 export interface AppUser {
   uid: string;
   email: string | null;
   displayName: string | null;
   photoURL: string | null;
+  provider?: 'google' | 'password';
   isMockUser?: boolean;
+}
+
+export function detectAuthProvider(fbUser: User): 'google' | 'password' {
+  if (fbUser.providerData?.some((p) => p.providerId === 'google.com')) {
+    return 'google';
+  }
+  return 'password';
 }
 
 const USER_STORAGE_KEY = 'memento_authenticated_user';

@@ -37,11 +37,17 @@ import {
   Sparkles,
   Layers,
   ShieldCheck,
-  Menu
+  Menu,
+  ExternalLink,
+  AlertTriangle,
+  Code
 } from 'lucide-react';
 import { Profile } from '../types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { AppUser } from '../lib/firebaseConfig';
+
+const API_KEY_TUTORIAL_VIDEO_URL = 'https://www.youtube.com/embed/VRKnUF5EZuM';
+const API_KEY_TUTORIAL_SOURCE_URL = 'https://www.youtube.com/watch?v=VRKnUF5EZuM';
 
 interface HeaderProps {
   activeProfile: Profile | null;
@@ -60,6 +66,7 @@ interface HeaderProps {
     remaining: number;
     limitReached: boolean;
   };
+  onNavigate?: (path: string) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -72,7 +79,8 @@ export const Header: React.FC<HeaderProps> = ({
   currentUser,
   onSignOut,
   onOpenLogin,
-  userQuota
+  userQuota,
+  onNavigate
 }) => {
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const [showIOSModal, setShowIOSModal] = useState(false);
@@ -80,6 +88,15 @@ export const Header: React.FC<HeaderProps> = ({
   const [hasSeenHelpNotification, setHasSeenHelpNotification] = useState(false);
   const [installSuccessToast, setInstallSuccessToast] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  const handleNavigate = (path: string) => {
+    if (onNavigate) {
+      onNavigate(path);
+    } else if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+  };
 
   const handleInstallClick = async () => {
     if (isInstallable) {
@@ -96,7 +113,7 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <>
       <header className="sticky top-0 z-40 w-full bg-white border-b border-gray-200">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="w-full max-w-[1920px] mx-auto px-3 sm:px-6 lg:px-8 2xl:px-12 h-16 lg:h-[4.5rem] 2xl:h-20 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Brand / Switch Profile */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             {/* If inside active profile chat on desktop, show Switch Profile back button */}
@@ -104,7 +121,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={onSwitchProfile}
-                className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-700 transition cursor-pointer min-h-[44px]"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-700 transition cursor-pointer min-h-[44px]"
                 title="Return to Profile Dashboard"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-gray-500" />
@@ -113,18 +130,18 @@ export const Header: React.FC<HeaderProps> = ({
             )}
 
             {/* Brand Lockup */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 lg:gap-3 shrink-0">
               <img
                 src="/logo.png"
                 alt="Memento Logo"
-                className="h-7 w-7 sm:h-8 sm:w-8 object-contain drop-shadow-sm shrink-0"
+                className="h-8 w-8 sm:h-9 sm:w-9 lg:h-10 lg:w-10 2xl:h-11 2xl:w-11 object-contain drop-shadow-sm shrink-0"
               />
 
               <div className="flex items-baseline gap-1.5 sm:gap-2">
-                <span className="text-lg sm:text-xl font-bold tracking-tight bg-gradient-to-r from-[#F43F5E] via-[#D946EF] to-[#9333EA] bg-clip-text text-transparent">
+                <span className="text-xl sm:text-2xl lg:text-[26px] 2xl:text-3xl font-bold tracking-tight bg-gradient-to-r from-[#F43F5E] via-[#D946EF] to-[#9333EA] bg-clip-text text-transparent">
                   Memento
                 </span>
-                <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded font-mono bg-gray-100 border border-gray-200 text-gray-600 font-medium">
+                <span className="hidden sm:inline-block text-[11px] sm:text-xs lg:text-[13px] px-2.5 py-0.5 rounded font-mono bg-gray-100 border border-gray-200 text-gray-600 font-medium">
                   PWA v1.0
                 </span>
               </div>
@@ -132,18 +149,45 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Tagline on Dashboard view */}
             {!activeProfile && (
-              <span className="hidden lg:inline text-xs text-gray-400 border-l border-gray-200 pl-3 italic font-sans">
+              <span className="hidden lg:inline text-xs lg:text-sm text-gray-400 border-l border-gray-200 pl-3 italic font-sans">
                 Re-live your memories through a different lens
               </span>
             )}
 
             {/* Active profile badge when inside chat */}
             {activeProfile && (
-              <div className="flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-gray-50 border border-gray-200 text-xs text-gray-800 shadow-xs max-w-[100px] sm:max-w-none truncate shrink">
-                <span className="text-xs select-none shrink-0">{activeProfile.emoji}</span>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-full bg-gray-50 border border-gray-200 text-xs lg:text-sm text-gray-800 shadow-xs max-w-[110px] sm:max-w-none truncate shrink">
+                <span className="text-xs sm:text-sm select-none shrink-0">{activeProfile.emoji}</span>
                 <span className="font-medium text-gray-900 truncate">{activeProfile.name}</span>
               </div>
             )}
+
+            {/* Direct Public Info Links on wide screens */}
+            <nav className="hidden xl:flex items-center gap-3 text-xs text-gray-500 border-l border-gray-200 pl-3">
+              <button
+                type="button"
+                onClick={() => handleNavigate('/about')}
+                className="hover:text-gray-900 transition cursor-pointer"
+              >
+                About
+              </button>
+              <span>·</span>
+              <button
+                type="button"
+                onClick={() => handleNavigate('/faq')}
+                className="hover:text-gray-900 transition cursor-pointer"
+              >
+                FAQ
+              </button>
+              <span>·</span>
+              <button
+                type="button"
+                onClick={() => handleNavigate('/support')}
+                className="hover:text-gray-900 transition cursor-pointer"
+              >
+                Support
+              </button>
+            </nav>
           </div>
 
           {/* Right: Demo Quota, BYOK, Install App, Settings Gear, and User Profile */}
@@ -151,7 +195,7 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Demo Message Quota Pill — Always visible on both mobile and desktop */}
             {userQuota && (
               <div
-                className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-mono border transition shrink-0 ${
+                className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg text-xs lg:text-sm font-mono border transition shrink-0 ${
                   userQuota.limitReached
                     ? 'bg-red-50 border-red-200 text-red-700 font-semibold'
                     : userQuota.remaining <= 2
@@ -174,12 +218,12 @@ export const Header: React.FC<HeaderProps> = ({
             )}
 
             {/* Desktop Actions */}
-            <div className="hidden md:flex items-center gap-2">
+            <div className="hidden md:flex items-center gap-2 lg:gap-2.5">
               {/* BYOK Settings Modal Button */}
               <button
                 type="button"
                 onClick={onOpenBYOKModal}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer min-h-[44px] ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium border transition cursor-pointer min-h-[44px] ${
                   isUserBYOK
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 font-semibold'
                     : 'bg-gray-100/80 text-gray-600 border-gray-200 hover:bg-gray-100'
@@ -191,7 +235,7 @@ export const Header: React.FC<HeaderProps> = ({
                 />
                 {isUserBYOK ? (
                   <span className="flex items-center gap-1">
-                    <CheckCircle className="w-3 h-3 text-emerald-600" />
+                    <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
                     BYOK: Active
                   </span>
                 ) : (
@@ -204,7 +248,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={handleInstallClick}
-                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-900 hover:bg-black text-white transition shadow-xs min-h-[44px]"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium bg-gray-900 hover:bg-black text-white transition shadow-xs min-h-[44px]"
                   title="Install Memento PWA to Home Screen"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -245,9 +289,9 @@ export const Header: React.FC<HeaderProps> = ({
 
               {/* User Session Profile / Sign In */}
               {currentUser ? (
-                <div className="flex items-center gap-1.5 pl-1 border-l border-gray-200">
+                <div className="flex items-center gap-1.5 pl-1.5 border-l border-gray-200">
                   <div
-                    className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-xs text-gray-700 min-h-[44px]"
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-xs lg:text-sm text-gray-700 min-h-[44px]"
                     title={`Signed in as ${currentUser.displayName || currentUser.email || 'User'}`}
                   >
                     {currentUser.photoURL ? (
@@ -262,7 +306,7 @@ export const Header: React.FC<HeaderProps> = ({
                         {(currentUser.displayName || currentUser.email || 'U').charAt(0).toUpperCase()}
                       </div>
                     )}
-                    <span className="hidden lg:inline text-xs font-medium text-gray-800 max-w-[100px] truncate">
+                    <span className="hidden lg:inline text-xs lg:text-sm font-medium text-gray-800 max-w-[120px] truncate">
                       {currentUser.displayName || currentUser.email?.split('@')[0]}
                     </span>
                   </div>
@@ -284,7 +328,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <button
                     type="button"
                     onClick={onOpenLogin}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-800 transition min-h-[44px]"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-800 transition min-h-[44px]"
                   >
                     <UserIcon className="w-3.5 h-3.5 text-gray-600" />
                     <span>Sign In</span>
@@ -374,6 +418,40 @@ export const Header: React.FC<HeaderProps> = ({
               <HelpCircle className="w-4 h-4 text-gray-500" />
               <span>Help & Feature Guide (?)</span>
             </button>
+
+            {/* Public Info Pages in Mobile Drawer */}
+            <div className="grid grid-cols-3 gap-2 py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  handleNavigate('/about');
+                  setIsMobileMenuOpen(false);
+                }}
+                className="px-2.5 py-2 text-center text-xs font-medium rounded-lg text-gray-700 hover:bg-gray-100 border border-gray-200 transition"
+              >
+                About
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleNavigate('/faq');
+                  setIsMobileMenuOpen(false);
+                }}
+                className="px-2.5 py-2 text-center text-xs font-medium rounded-lg text-gray-700 hover:bg-gray-100 border border-gray-200 transition"
+              >
+                FAQ
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleNavigate('/support');
+                  setIsMobileMenuOpen(false);
+                }}
+                className="px-2.5 py-2 text-center text-xs font-medium rounded-lg text-gray-700 hover:bg-gray-100 border border-gray-200 transition"
+              >
+                Support
+              </button>
+            </div>
 
             {/* Install App button if available */}
             {!isInstalled && (
@@ -514,7 +592,7 @@ export const Header: React.FC<HeaderProps> = ({
             if (e.target === e.currentTarget) setShowHelpModal(false);
           }}
         >
-          <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-2xl bg-white border border-gray-200 shadow-2xl text-gray-900 overflow-hidden animate-in zoom-in-95">
+          <div className="w-full max-w-lg lg:max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white border border-gray-200 shadow-2xl text-gray-900 overflow-hidden animate-in zoom-in-95">
             {/* Modal Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50/60">
               <div className="flex items-center gap-2.5">
@@ -538,75 +616,229 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Modal Body - Scrollable */}
             <div className="p-6 overflow-y-auto space-y-4 text-xs text-gray-700">
-              {/* Feature 1: Dual Isolated Profiles */}
-              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+              {/* Feature 1: Isolated Profiles (Workspaces) */}
+              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
                   <Layers className="w-4 h-4 text-blue-600" />
-                  <span>1. Dual Isolated Profiles (Workspaces)</span>
+                  <span>1. Isolated Profiles (Workspaces)</span>
                 </div>
                 <p className="text-gray-600 text-[11.5px] leading-relaxed">
-                  Memento lets you keep separate profiles (e.g. <strong>Personal</strong> vs. <strong>Work / Coding</strong>).
+                  Memento lets you maintain independent workspaces (up to 2 in beta, such as <strong>Personal</strong> vs. <strong>Work / Coding</strong>).
                 </p>
                 <ul className="list-disc list-inside space-y-1 text-[11px] text-gray-600 pl-1">
-                  <li>Click <strong>&larr; Switch Profile</strong> in the top header to view all workspaces.</li>
-                  <li>Click the <strong>pencil (&#9998;)</strong> icon to rename any profile anytime.</li>
-                  <li>Click <strong>+ Add Profile</strong> on the dashboard to create your second isolated workspace (up to 2 in demo).</li>
+                  <li>Click <strong>&larr; Switch Profile</strong> in the top header to return to the workspace dashboard.</li>
+                  <li>Click the <strong>pencil (✎)</strong> icon on any profile card to rename it inline anytime.</li>
+                  <li>Selecting a profile automatically starts a <strong>fresh new chat</strong> ready for your next question, while all previous discussions remain saved in the <strong>Chats</strong> drawer.</li>
+                  <li>Click <strong>+ Add Profile</strong> on the dashboard to spin up your second isolated workspace.</li>
                 </ul>
               </div>
 
-              {/* Feature 2: Strictly Isolated Memory */}
-              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+              {/* Feature 2: Strict Isolated & Auto-Learned Memory */}
+              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
                   <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>2. Isolated Profile Memory</span>
+                  <span>2. Strict Isolated & Auto-Learned Memory</span>
                 </div>
                 <p className="text-gray-600 text-[11.5px] leading-relaxed">
-                  Facts shared in one profile <em>never leak</em> to another. Tell your Personal profile your private preferences, and your Work profile will never know them.
+                  Facts shared in one profile <em>never leak</em> to another. Tell your Personal profile your private preferences or schedule, and your Work profile will never know them.
                 </p>
-                <p className="text-[11px] text-gray-600">
-                  Click the <strong>Settings & Memory Context (⚙️)</strong> button in the header to view, add, or export your saved facts as JSON.
+                <p className="text-[11.5px] text-gray-600 leading-relaxed">
+                  Memento continuously extracts and learns key facts in the background as you talk. Click the <strong>Settings & Memory Context (⚙️)</strong> button in the header to inspect, manually edit, delete, or export your saved facts as JSON anytime.
                 </p>
               </div>
 
-              {/* Feature 3: Transparent Memory Recall */}
-              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+              {/* Feature 3: Transparent Recall & Developer Inspector */}
+              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
                   <Sparkles className="w-4 h-4 text-purple-600" />
-                  <span>3. Transparent Memory Recall</span>
+                  <span>3. Transparent Recall & Developer Inspector</span>
                 </div>
                 <p className="text-gray-600 text-[11.5px] leading-relaxed">
-                  Whenever Gemini generates an answer, look for the small <strong>&#9656; Used X memories</strong> accordion tray directly under the message. Click it to inspect exactly which facts the AI retrieved to personalize your response!
+                  Every AI response is completely auditable. Look for the collapsible <strong>▸ Used X memories</strong> accordion tray directly under the assistant's reply to inspect the exact profile facts injected into that specific turn's prompt context.
+                </p>
+                <p className="text-[11.5px] text-gray-600 leading-relaxed">
+                  Curious how the AI was prompted? Click <strong>View Generation Code</strong> on any assistant bubble to review the exact system prompt, temperature, model parameters, and raw JSON payload via the developer modal.
                 </p>
               </div>
 
-              {/* Feature 4: Gemini 2.5 & 50-Message Limit */}
-              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+              {/* Feature 4: Demo Quota & Multi-Provider BYOK */}
+              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
                   <Brain className="w-4 h-4 text-amber-600" />
-                  <span>4. Realtime Streaming & Demo Quota</span>
+                  <span>4. Demo Quota & Multi-Provider BYOK</span>
                 </div>
                 <p className="text-gray-600 text-[11.5px] leading-relaxed">
-                  Powered by <strong>Gemini 2.5 Flash</strong> with real-time token streaming. Each user gets <strong>50 free demo messages</strong> (tracked in the header as <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-gray-200 text-gray-800">Demo: X/50</span>).
+                  New users receive <strong>50 free demo messages</strong> powered by Gemini 2.5 Flash (tracked in the top header as <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-gray-200 text-gray-800">Demo: X/50</span>).
                 </p>
-                <p className="text-[11px] text-gray-600">
-                  Want unlimited chats? Click <strong>BYOK Key</strong> in the header to plug in your own free Gemini API key from Google AI Studio.
+                <p className="text-[11.5px] text-gray-600 leading-relaxed">
+                  Want unlimited chats with your own keys? Memento supports Bring-Your-Own-Key (BYOK) across <strong>Google Gemini, Anthropic Claude, OpenAI GPT, xAI Grok, Moonshot Kimi, and OpenRouter / Custom</strong>.
                 </p>
+                <div className="p-2.5 rounded-lg bg-white border border-gray-200 text-[11px] text-gray-600">
+                  <strong className="text-gray-800">Single-Call Billing:</strong> Every response is generated in a single direct LLM call—no hidden multi-agent loops, recursive retries, or runaway token burn.
+                </div>
               </div>
 
-              {/* Feature 5: Install PWA */}
-              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1.5">
+              {/* Feature 5: NEW — How to Get an API Key */}
+              <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+                  <Key className="w-4 h-4 text-amber-600" />
+                  <span>5. How to Get an API Key (3-Step Guide)</span>
+                </div>
+
+                <ol className="list-decimal list-inside space-y-1.5 text-[11.5px] text-gray-700 pl-1 leading-relaxed">
+                  <li>
+                    <strong>Sign in to your provider portal:</strong> Choose from one of the official developer consoles below:
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 font-sans">
+                      <a
+                        href="https://aistudio.google.com/app/apikey"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-2 rounded-lg bg-white border border-amber-200 hover:border-amber-400 text-gray-800 transition shadow-2xs group"
+                      >
+                        <span className="font-medium">Google AI Studio</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-gray-400 group-hover:text-amber-600" />
+                      </a>
+                      <a
+                        href="https://platform.openai.com/api-keys"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-2 rounded-lg bg-white border border-amber-200 hover:border-amber-400 text-gray-800 transition shadow-2xs group"
+                      >
+                        <span className="font-medium">OpenAI Platform</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-gray-400 group-hover:text-amber-600" />
+                      </a>
+                      <a
+                        href="https://console.anthropic.com/settings/keys"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-2 rounded-lg bg-white border border-amber-200 hover:border-amber-400 text-gray-800 transition shadow-2xs group"
+                      >
+                        <span className="font-medium">Anthropic Console</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-gray-400 group-hover:text-amber-600" />
+                      </a>
+                      <a
+                        href="https://openrouter.ai/keys"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-2 rounded-lg bg-white border border-amber-200 hover:border-amber-400 text-gray-800 transition shadow-2xs group"
+                      >
+                        <span className="font-medium">OpenRouter</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-gray-400 group-hover:text-amber-600" />
+                      </a>
+                      <a
+                        href="https://console.x.ai/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-2 rounded-lg bg-white border border-amber-200 hover:border-amber-400 text-gray-800 transition shadow-2xs group"
+                      >
+                        <span className="font-medium">xAI Console</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-gray-400 group-hover:text-amber-600" />
+                      </a>
+                      <a
+                        href="https://platform.moonshot.cn/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between p-2 rounded-lg bg-white border border-amber-200 hover:border-amber-400 text-gray-800 transition shadow-2xs group"
+                      >
+                        <span className="font-medium">Moonshot Platform</span>
+                        <ExternalLink className="w-3.5 h-3.5 text-gray-400 group-hover:text-amber-600" />
+                      </a>
+                    </div>
+                  </li>
+                  <li>
+                    <strong>Generate your secret key:</strong> Click <em>"Create new secret key"</em> (or <em>"Get API Key"</em>) and copy the generated key string to your clipboard.
+                  </li>
+                  <li>
+                    <strong>Configure Memento:</strong> Click the <strong>BYOK</strong> button in the top navigation bar, select your provider, paste your key, and select your preferred model. Your key is stored securely in your browser's local storage and sent only to the provider.
+                  </li>
+                </ol>
+
+                {/* Amber Callout Box: Consumer Plans vs. Developer API */}
+                <div className="p-3 rounded-lg bg-amber-100/70 border border-amber-300 text-amber-900 space-y-1">
+                  <div className="flex items-center gap-1.5 font-semibold text-[11px]">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>Important: Consumer Plans vs. Developer API Keys</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-amber-800">
+                    Free consumer accounts and consumer subscriptions (such as <strong>ChatGPT Plus</strong>, <strong>Claude Pro</strong>, or <strong>SuperGrok</strong>) do <strong>NOT</strong> include free API credits. Developer APIs operate independently: most providers (OpenAI, Anthropic, xAI, Moonshot) require prepaid developer billing credits ($5+) before a key works, while free API tiers (Google AI Studio / select OpenRouter models) enforce strict rate limits.
+                  </p>
+                </div>
+
+                {/* Embedded 16:9 Video Tutorial */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[11px] font-semibold text-gray-700">Video Walkthrough:</div>
+                  <div className="relative w-full aspect-video rounded-xl overflow-hidden border border-gray-200 shadow-xs bg-black">
+                    <iframe
+                      src={API_KEY_TUTORIAL_VIDEO_URL}
+                      title="How to get an API key tutorial"
+                      className="absolute inset-0 w-full h-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
+                  <p className="text-[11px] text-gray-500">
+                    Video tutorial provided by{' '}
+                    <a
+                      href={API_KEY_TUTORIAL_SOURCE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-purple-600 underline font-medium hover:text-purple-700"
+                    >
+                      KnowledgeBase on YouTube
+                    </a>.
+                  </p>
+                </div>
+              </div>
+
+              {/* Feature 6: Install PWA */}
+              <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-gray-900">
                   <Smartphone className="w-4 h-4 text-indigo-600" />
-                  <span>5. Mobile & Desktop App (PWA)</span>
+                  <span>6. Mobile & Desktop App (PWA)</span>
                 </div>
                 <p className="text-gray-600 text-[11.5px] leading-relaxed">
-                  Click <strong>Install App</strong> in the header to add Memento directly to your phone or PC home screen for a fullscreen native app experience.
+                  Memento is a fully installable Progressive Web App (PWA). Click <strong>Install App</strong> in the header or browser menu to add Memento to your phone or PC home screen for a fullscreen native experience with instant loading and offline capability.
                 </p>
               </div>
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 bg-gray-50/60 border-t border-gray-100 flex items-center justify-end">
+            <div className="p-4 bg-gray-50/60 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-3 text-xs text-gray-500">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHelpModal(false);
+                    handleNavigate('/about');
+                  }}
+                  className="hover:text-gray-900 transition underline underline-offset-2 cursor-pointer"
+                >
+                  About Memento
+                </button>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHelpModal(false);
+                    handleNavigate('/faq');
+                  }}
+                  className="hover:text-gray-900 transition underline underline-offset-2 cursor-pointer"
+                >
+                  FAQ
+                </button>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHelpModal(false);
+                    handleNavigate('/support');
+                  }}
+                  className="hover:text-gray-900 transition underline underline-offset-2 cursor-pointer"
+                >
+                  Support
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setShowHelpModal(false)}

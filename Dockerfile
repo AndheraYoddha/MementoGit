@@ -25,5 +25,7 @@ COPY server/ ./server/
 COPY src/lib/personaLogic.ts ./src/lib/personaLogic.ts
 COPY src/types/ ./src/types/
 COPY tsconfig.json ./
+RUN chown -R node:node /app
+USER node
 EXPOSE 8080
-CMD ["npx", "tsx", "server.ts"]
+CMD ["./node_modules/.bin/tsx", "server.ts"]
