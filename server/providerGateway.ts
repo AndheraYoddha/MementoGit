@@ -52,6 +52,8 @@
  * ============================================================================
  */
 
+import { lookup } from 'node:dns/promises';
+import net from 'node:net';
 import { LLMProvider, AvailableModel } from '../src/types';
 
 export interface GatewayStreamParams {
@@ -65,56 +67,76 @@ export interface GatewayStreamParams {
 }
 
 /**
+ * Helper to validate and block disallowed IPv4 subnets (RFC-1918, CGNAT, loopback, multicast).
+ */
+function isBlockedIpv4(host: string, isLocalDevAllowed: boolean): boolean {
+  const match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!match) return false;
+
+  const a = parseInt(match[1], 10);
+  const b = parseInt(match[2], 10);
+  const c = parseInt(match[3], 10);
+  const d = parseInt(match[4], 10);
+
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+
+  // 0.0.0.0/8
+  if (a === 0) return true;
+
+  // 10.0.0.0/8
+  if (a === 10) return true;
+
+  // 169.254.0.0/16
+  if (a === 169 && b === 254) return true;
+
+  // 192.168.0.0/16
+  if (a === 192 && b === 168) return true;
+
+  // 172.16.0.0/12 (172.16.0.0 to 172.31.255.255)
+  if (a === 172 && b >= 16 && b <= 31) return true;
+
+  // 100.64.0.0/10 CGNAT / internal
+  if (a === 100 && b >= 64 && b <= 127) return true;
+
+  // Multicast / reserved (224.0.0.0/4 and above)
+  if (a >= 224) return true;
+
+  // 127.0.0.0/8 (loopback) when not local dev allowed
+  if (a === 127 && !isLocalDevAllowed) return true;
+
+  return false;
+}
+
+/**
  * Checks whether a given hostname targets internal cloud metadata, loopback,
  * or private RFC-1918 / link-local subnets to prevent Server-Side Request Forgery (SSRF).
  */
 function isSsrfBlocked(hostname: string, isLocalDevAllowed: boolean): boolean {
-  const host = hostname.toLowerCase().trim().replace(/^\[|\]$/g, '');
+  const host = hostname.toLowerCase().trim().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host) return true;
 
   // Unconditionally reject cloud metadata and unspecified/IPv6 loopback
-  if (host === 'metadata.google.internal' || host === 'metadata') return true;
-  if (host === '0.0.0.0' || host === '::1') return true;
+  if (host === 'metadata.google.internal' || host === 'metadata' || host.endsWith('.internal')) return true;
+  if (host === '0.0.0.0' || host === '::' || host === '::1' || host === '0:0:0:0:0:0:0:0' || host === '0:0:0:0:0:0:0:1') return true;
 
   // Reject IPv6-mapped IPv4 addresses (e.g. ::ffff:169.254.169.254, ::ffff:10.0.0.1)
   if (host.startsWith('::ffff:')) return true;
-
-  // Reject trailing-dot loopback bypasses (e.g. localhost.)
-  if (host === 'localhost.' || host === '127.0.0.1.') return true;
 
   // Reject pure-numeric decimal IP literals > 32-bit (octal/hex bypass attempts)
   // A URL parser may resolve "2130706433" (0x7F000001) as 127.0.0.1
   if (/^\d{8,}$/.test(host)) return true;
   if (/^0x[0-9a-f]+$/i.test(host)) return true;
 
-  // In production, reject localhost and loopback ranges
-  if (!isLocalDevAllowed) {
-    if (host === 'localhost' || host === '127.0.0.1' || host.startsWith('127.')) {
-      return true;
-    }
-  }
+  // Check IPv6 private/link-local/multicast ranges
+  if (/^f[cd][0-9a-f]{2}:/i.test(host)) return true; // IPv6 ULA fc00::/7
+  if (/^fe[89ab][0-9a-f]:/i.test(host)) return true; // IPv6 link-local fe80::/10
+  if (/^ff[0-9a-f]{2}:/i.test(host)) return true; // IPv6 multicast ff00::/8
 
-  // Link-local: 169.254.0.0/16 or IPv6 fe80::/10
-  if (host.startsWith('169.254.') || host.startsWith('fe80:')) {
-    return true;
-  }
+  // Check IPv4 ranges
+  if (isBlockedIpv4(host, isLocalDevAllowed)) return true;
 
-  // RFC-1918 IPv4 Private Ranges:
-  // 10.0.0.0/8
-  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    return true;
-  }
-  // 192.168.0.0/16
-  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    return true;
-  }
-  // 172.16.0.0/12 (172.16.0.0 to 172.31.255.255)
-  const match172 = host.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
-  if (match172) {
-    const secondOctet = parseInt(match172[1], 10);
-    if (secondOctet >= 16 && secondOctet <= 31) {
-      return true;
-    }
-  }
+  // In production, reject localhost
+  if (!isLocalDevAllowed && host === 'localhost') return true;
 
   return false;
 }
@@ -156,8 +178,19 @@ export function resolveProviderBaseUrl(
     return { ok: false, error: 'Invalid custom API Base URL format.' };
   }
 
+  // Reject embedded credentials
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Custom API Base URL must not contain embedded credentials.' };
+  }
+
+  // Reject literal trailing dot hostnames before checking isLocalDevAllowed
+  if (parsed.hostname.endsWith('.')) {
+    return { ok: false, error: 'SSRF protection: Trailing dot hostnames are not allowed.' };
+  }
+
   const isDev = process.env.NODE_ENV !== 'production';
-  const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  const normalizedHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  const isLocalhost = normalizedHost === 'localhost' || normalizedHost === '127.0.0.1';
   const isLocalDevAllowed = isDev && isLocalhost;
 
   // Protocol check: Require https:, only allow http: in development for localhost / 127.0.0.1
@@ -180,13 +213,42 @@ export function resolveProviderBaseUrl(
 }
 
 /**
+ * Resolves DNS for custom endpoints and verifies every returned IPv4/IPv6 address
+ * is public before issuing an outbound fetch (blocks DNS rebinding / nip.io SSRF).
+ */
+export async function assertSafeResolvedUrl(baseUrl: string): Promise<void> {
+  const parsed = new URL(baseUrl);
+  const isDev = process.env.NODE_ENV !== 'production';
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const isLocalDevAllowed = isDev && (host === 'localhost' || host === '127.0.0.1');
+
+  if (isSsrfBlocked(host, isLocalDevAllowed)) {
+    throw new Error('SSRF protection: Disallowed host or private IP address.');
+  }
+
+  // If hostname is already a literal IP, isSsrfBlocked already checked it
+  if (net.isIP(host)) return;
+
+  const records = await lookup(host, { all: true });
+  if (!records || records.length === 0) {
+    throw new Error('SSRF protection: Unable to resolve custom API hostname.');
+  }
+
+  for (const record of records) {
+    if (isSsrfBlocked(record.address, isLocalDevAllowed)) {
+      throw new Error('SSRF protection: Hostname resolved to a disallowed private or internal IP address.');
+    }
+  }
+}
+
+/**
  * Sanitizes and masks API keys, bearer tokens, and secrets from error messages and logs.
  */
 export function redactSecrets(text: string): string {
   if (!text || typeof text !== 'string') return '';
   return text
     .replace(/AIza[0-9A-Za-z\-_]{35}/g, 'AIza...[REDACTED]')
-    .replace(/\b(?:sk-ant-|sk-or-v1-|sk-proj-|sk-|xai-)[A-Za-z0-9\-_]{12,}\b/g, '[API_KEY_REDACTED]')
+    .replace(/\b(?:sk-ant-|sk-or-v1-|sk-proj-|sk-|xai-|gsk_|pplx-)[A-Za-z0-9\-_]{12,}\b/g, '[API_KEY_REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
     .replace(/((?:key|token|secret)=)([^\s&]+)/gi, '$1[REDACTED]');
 }
@@ -268,6 +330,9 @@ export async function discoverProviderModels(params: {
       if (!resolved.ok) {
         throw new Error(resolved.error);
       }
+      if (provider === 'custom') {
+        await assertSafeResolvedUrl(resolved.baseUrl);
+      }
 
       const res = await fetch(`${resolved.baseUrl}/models`, {
         method: 'GET',
@@ -331,6 +396,9 @@ export async function streamOpenAICompatibleChat(
   const resolved = resolveProviderBaseUrl(params.provider, params.customBaseUrl);
   if (!resolved.ok) {
     throw new Error(resolved.error);
+  }
+  if (params.provider === 'custom') {
+    await assertSafeResolvedUrl(resolved.baseUrl);
   }
 
   const baseUrl = resolved.baseUrl;

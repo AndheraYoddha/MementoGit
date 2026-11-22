@@ -57,7 +57,7 @@ import {
   selectBestModel
 } from '../lib/personaLogic';
 import { sendChatMessage, extractFactsFromChat, fetchAvailableModels } from '../utils/gemini';
-import { fetchUserQuota, auth, onAuthStateChanged, type AppUser, getStoredMockUser } from '../lib/firebaseConfig';
+import { fetchUserQuota, type AppUser, getStoredMockUser } from '../lib/firebaseConfig';
 import {
   DEFAULT_INITIAL_PROFILE,
   hydrateUserFirestoreData,
@@ -71,10 +71,13 @@ import {
 } from '../lib/firestoreSync';
 import { ConversationThread } from '../types';
 
+export const DRAFT_THREAD_ID = 'draft_new';
+
 const STORAGE_KEYS = {
-  ACTIVE_PROFILE_ID: 'memento_active_profile_id',
   SETTINGS: 'memento_settings'
 };
+
+const getSettingsStorageKey = (uid: string) => `memento_settings_${uid}`;
 
 const DEFAULT_SETTINGS: AppSettings = {
   provider: 'gemini',
@@ -86,6 +89,38 @@ const DEFAULT_SETTINGS: AppSettings = {
   useConversationHistory: false,
   customBaseUrl: 'https://openrouter.ai/api/v1'
 };
+
+function parseStoredSettings(raw: string | null): AppSettings {
+  if (!raw) return DEFAULT_SETTINGS;
+  try {
+    const parsed = JSON.parse(raw);
+    const hasCustomKey = Boolean((parsed.apiKey && parsed.apiKey.trim()) || (parsed.geminiApiKey && parsed.geminiApiKey.trim()));
+    const rawModel = parsed.model;
+    const provider: LLMProvider = parsed.provider || 'gemini';
+    let safeModel = rawModel;
+    if (provider === 'gemini') {
+      safeModel = (rawModel && rawModel !== 'gemini-flash' && rawModel.trim() !== '')
+        ? rawModel
+        : (hasCustomKey ? 'gemini-2.5-flash' : 'gemini-3.1-flash-lite');
+    } else {
+      safeModel = rawModel && rawModel.trim() !== '' ? rawModel : '';
+    }
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      provider,
+      apiKey: parsed.apiKey || parsed.geminiApiKey || '',
+      geminiApiKey: parsed.geminiApiKey || parsed.apiKey || '',
+      model: safeModel,
+      customBaseUrl: parsed.customBaseUrl || 'https://openrouter.ai/api/v1',
+      linkGlobalMemory: false,
+      useConversationHistory: Boolean(parsed.useConversationHistory)
+    };
+  } catch (e) {
+    console.warn('Settings read failed:', e);
+    return DEFAULT_SETTINGS;
+  }
+}
 
 const DEFAULT_LOCKED_MODEL: AvailableModel = {
   id: 'gemini-3.1-flash-lite',
@@ -118,56 +153,16 @@ export function usePersonaManager(userOverride?: AppUser | null) {
   // Dynamic user profiles (Hydrated from Firestore)
   const [profiles, setProfiles] = useState<Profile[]>([DEFAULT_INITIAL_PROFILE]);
 
-  // Active Profile ID
-  const [activeProfileId, setActiveProfileIdState] = useState<string | null>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROFILE_ID);
-      if (stored) return stored;
-    } catch {
-      // ignore
-    }
-    return DEFAULT_INITIAL_PROFILE.id;
-  });
+  // Active Profile ID: Always initialize to null so user lands on Select Profile upon login
+  const [activeProfileId, setActiveProfileIdState] = useState<string | null>(null);
 
   const [memories, setMemories] = useState<MemoryItem[]>([]);
 
-  const [settings, setSettings] = useState<AppSettings>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.SETTINGS);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        const hasCustomKey = Boolean((parsed.apiKey && parsed.apiKey.trim()) || (parsed.geminiApiKey && parsed.geminiApiKey.trim()));
-        const rawModel = parsed.model;
-        const provider: LLMProvider = parsed.provider || 'gemini';
-        let safeModel = rawModel;
-        if (provider === 'gemini') {
-          safeModel = (rawModel && rawModel !== 'gemini-flash' && rawModel.trim() !== '')
-            ? rawModel
-            : (hasCustomKey ? 'gemini-2.5-flash' : 'gemini-3.1-flash-lite');
-        } else {
-          safeModel = rawModel && rawModel.trim() !== '' ? rawModel : '';
-        }
-        return {
-          ...DEFAULT_SETTINGS,
-          ...parsed,
-          provider,
-          apiKey: parsed.apiKey || parsed.geminiApiKey || '',
-          geminiApiKey: parsed.geminiApiKey || parsed.apiKey || '',
-          model: safeModel,
-          customBaseUrl: parsed.customBaseUrl || 'https://openrouter.ai/api/v1',
-          linkGlobalMemory: false,
-          useConversationHistory: Boolean(parsed.useConversationHistory)
-        };
-      }
-    } catch (e) {
-      console.warn('Settings read failed:', e);
-    }
-    return DEFAULT_SETTINGS;
-  });
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const [conversations, setConversations] = useState<Record<string, ChatMessage[]>>({});
   const [threads, setThreads] = useState<Record<string, ConversationThread[]>>({});
-  const [activeThreadId, setActiveThreadId] = useState<string>('main');
+  const [activeThreadId, setActiveThreadId] = useState<string>(DRAFT_THREAD_ID);
 
   const [isSending, setIsSending] = useState(false);
   const [streamingText, setStreamingText] = useState<string | null>(null);
@@ -217,72 +212,61 @@ export function usePersonaManager(userOverride?: AppUser | null) {
     }
   }, []);
 
-  // Listen for Firebase Auth state changes & trigger initial hydration
+  // Hydrate from Firestore ONLY inside a useEffect driven by userOverride?.uid (the approved currentUser passed from App.tsx).
+  // When userOverride is null, reset profiles, memories, conversations, threads, set activeProfileIdState(null), and set isSyncingData(false).
+  // Do NOT write anything to Firestore while userOverride is null.
   useEffect(() => {
-    if (userOverride !== undefined) {
+    if (userOverride?.uid) {
       setCurrentUser(userOverride);
-    }
-    if (!auth) {
-      setIsSyncingData(false);
-      return;
-    }
+      setIsSyncingData(true);
+      refreshUserQuota();
 
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
-        const appUser: AppUser = {
-          uid: fbUser.uid,
-          email: fbUser.email,
-          displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'Memento User',
-          photoURL: fbUser.photoURL,
-          isMockUser: false
-        };
-        setCurrentUser(appUser);
-        setIsSyncingData(true);
+      // Scoped BYOK settings per user account
+      let userSettingsRaw = localStorage.getItem(getSettingsStorageKey(userOverride.uid));
+      if (!userSettingsRaw) {
+        const legacyRaw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+        if (legacyRaw) {
+          userSettingsRaw = legacyRaw;
+          try {
+            localStorage.setItem(getSettingsStorageKey(userOverride.uid), legacyRaw);
+            localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+          } catch {
+            // Ignore migration storage error
+          }
+        }
+      }
+      setSettings(parseStoredSettings(userSettingsRaw));
 
-        // Fetch quota immediately on mount/login so count displays accurately right away
-        refreshUserQuota();
-
-        // Hydrate all user data from Firestore
-        try {
-          const hydrated = await hydrateUserFirestoreData(fbUser.uid);
+      hydrateUserFirestoreData(userOverride.uid)
+        .then((hydrated) => {
           setProfiles(hydrated.profiles);
           setMemories(hydrated.memories);
           setConversations(hydrated.conversations);
           if (hydrated.threads) {
             setThreads(hydrated.threads);
           }
-
-          // Restore or pick active profile
-          const storedProfileId = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROFILE_ID);
-          if (storedProfileId && hydrated.profiles.some((p) => p.id === storedProfileId)) {
-            setActiveProfileIdState(storedProfileId);
-          } else if (hydrated.profiles.length > 0) {
-            setActiveProfileIdState(hydrated.profiles[0].id);
-          }
-        } catch (err) {
+          // After hydrateUserFirestoreData finishes, explicitly keep setActiveProfileIdState(null)
+          // so the user always sees ProfileDashboard ("Who's chatting?") upon login.
+          setActiveProfileIdState(null);
+        })
+        .catch((err) => {
           console.error('Initial Firestore hydration failed:', err);
-        } finally {
+        })
+        .finally(() => {
           setIsSyncingData(false);
-        }
-      } else {
-        setCurrentUser(null);
-        setIsSyncingData(false);
-        setProfiles([DEFAULT_INITIAL_PROFILE]);
-        setMemories([]);
-        setConversations({});
-        setThreads({});
-        setAutoLearnedNotice(null);
-        setActiveProfileIdState(DEFAULT_INITIAL_PROFILE.id);
-        try {
-          localStorage.removeItem(STORAGE_KEYS.ACTIVE_PROFILE_ID);
-        } catch {
-          // ignore
-        }
-      }
-    });
-
-    return () => unsubscribe();
-  }, [userOverride, refreshUserQuota]);
+        });
+    } else {
+      setCurrentUser(null);
+      setIsSyncingData(false);
+      setSettings(DEFAULT_SETTINGS);
+      setProfiles([DEFAULT_INITIAL_PROFILE]);
+      setMemories([]);
+      setConversations({});
+      setThreads({});
+      setAutoLearnedNotice(null);
+      setActiveProfileIdState(null);
+    }
+  }, [userOverride?.uid, refreshUserQuota]);
 
   // Check server-side Gemini API status and initial quota
   useEffect(() => {
@@ -342,35 +326,23 @@ export function usePersonaManager(userOverride?: AppUser | null) {
     loadModels(settings.provider, settings.apiKey || settings.geminiApiKey, settings.customBaseUrl);
   }, [loadModels, settings.provider, settings.apiKey, settings.geminiApiKey, settings.customBaseUrl]);
 
-  // Ensure default profile exists if array is empty
+  // Ensure default profile exists if array is empty (do NOT auto-select profile)
   useEffect(() => {
     if (profiles.length === 0) {
       setProfiles([DEFAULT_INITIAL_PROFILE]);
-      setActiveProfileIdState(DEFAULT_INITIAL_PROFILE.id);
+      setActiveProfileIdState(null);
     }
   }, [profiles]);
 
-  // Save active profile ID to localStorage for local session caching
+  // Save settings scoped to authenticated user
   useEffect(() => {
+    if (!currentUser?.uid) return;
     try {
-      if (activeProfileId) {
-        localStorage.setItem(STORAGE_KEYS.ACTIVE_PROFILE_ID, activeProfileId);
-      } else {
-        localStorage.removeItem(STORAGE_KEYS.ACTIVE_PROFILE_ID);
-      }
-    } catch (e) {
-      console.warn('Failed to save active profile ID:', e);
-    }
-  }, [activeProfileId]);
-
-  // Save settings
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+      localStorage.setItem(getSettingsStorageKey(currentUser.uid), JSON.stringify(settings));
     } catch (e) {
       console.warn('Failed to save settings:', e);
     }
-  }, [settings]);
+  }, [settings, currentUser?.uid]);
 
   // Active profile object
   const activeProfile = useMemo(() => {
@@ -389,61 +361,40 @@ export function usePersonaManager(userOverride?: AppUser | null) {
   // Auto-reset activeProfileId if profile was deleted
   useEffect(() => {
     if (activeProfileId && !profiles.some((p) => p.id === activeProfileId)) {
-      setActiveProfileIdState(profiles[0]?.id || null);
+      setActiveProfileIdState(null);
     }
   }, [profiles, activeProfileId]);
 
   const activeProfileThreads = useMemo<ConversationThread[]>(() => {
     if (!activeProfileId) return [];
     const list = threads[activeProfileId];
-    if (list && list.length > 0) return list;
-    return [{
-      id: 'main',
-      profileId: activeProfileId,
-      title: 'Main Chat',
-      createdAt: new Date().toISOString(),
-      messages: conversations[activeProfileId] || []
-    }];
-  }, [threads, activeProfileId, conversations]);
+    if (list && list.length > 0) {
+      return [...list].sort((a, b) => {
+        const timeA = new Date(a.updatedAt || a.createdAt).getTime();
+        const timeB = new Date(b.updatedAt || b.createdAt).getTime();
+        return timeB - timeA;
+      });
+    }
+    return [];
+  }, [threads, activeProfileId]);
 
   const currentMessages = useMemo(() => {
-    if (!activeProfileId) return [];
+    if (!activeProfileId || activeThreadId === DRAFT_THREAD_ID) return [];
     const thread = activeProfileThreads.find((t) => t.id === activeThreadId);
     if (thread) return thread.messages;
-    return activeProfileThreads[0]?.messages || conversations[activeProfileId] || [];
-  }, [activeProfileThreads, activeThreadId, activeProfileId, conversations]);
+    return [];
+  }, [activeProfileThreads, activeThreadId, activeProfileId]);
 
   const selectThread = useCallback((threadId: string) => {
     setActiveThreadId(threadId);
     setStreamingText(null);
   }, []);
 
-  const createThread = useCallback((title?: string) => {
-    if (!activeProfileId) return 'main';
-    const newId = `thread_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const newThread: ConversationThread = {
-      id: newId,
-      profileId: activeProfileId,
-      title: title || 'New Chat',
-      createdAt: new Date().toISOString(),
-      messages: []
-    };
-
-    setThreads((prev) => ({
-      ...prev,
-      [activeProfileId]: [newThread, ...(prev[activeProfileId] || [])]
-    }));
-    setActiveThreadId(newId);
+  const createThread = useCallback(() => {
+    setActiveThreadId(DRAFT_THREAD_ID);
     setStreamingText(null);
-
-    if (currentUser?.uid) {
-      saveThreadDoc(currentUser.uid, activeProfileId, [], newId, newThread.title).catch((e) =>
-        console.warn('Failed to save new thread:', e)
-      );
-    }
-
-    return newId;
-  }, [activeProfileId, currentUser]);
+    return DRAFT_THREAD_ID;
+  }, []);
 
   const deleteThread = useCallback((threadId: string) => {
     if (!activeProfileId) return;
@@ -451,21 +402,16 @@ export function usePersonaManager(userOverride?: AppUser | null) {
     setThreads((prev) => {
       const current = prev[activeProfileId] || [];
       const filtered = current.filter((t) => t.id !== threadId);
-      const remaining = filtered.length > 0 ? filtered : [{
-        id: 'main',
-        profileId: activeProfileId,
-        title: 'Main Chat',
-        createdAt: new Date().toISOString(),
-        messages: []
-      }];
-      if (activeThreadId === threadId) {
-        setActiveThreadId(remaining[0].id);
-      }
       return {
         ...prev,
-        [activeProfileId]: remaining
+        [activeProfileId]: filtered
       };
     });
+
+    if (activeThreadId === threadId) {
+      setActiveThreadId(DRAFT_THREAD_ID);
+      setStreamingText(null);
+    }
 
     if (currentUser?.uid) {
       deleteThreadDoc(currentUser.uid, activeProfileId, threadId).catch((e) =>
@@ -531,7 +477,7 @@ export function usePersonaManager(userOverride?: AppUser | null) {
   // Navigation handlers
   const selectProfile = useCallback((profileId: string | null) => {
     setActiveProfileIdState(profileId);
-    setActiveThreadId('main');
+    setActiveThreadId(DRAFT_THREAD_ID);
     setStreamingText(null);
   }, []);
 
@@ -679,7 +625,11 @@ export function usePersonaManager(userOverride?: AppUser | null) {
 
   const clearCurrentChat = useCallback(() => {
     if (activeProfileId) {
-      saveConversation(activeProfileId, [], activeThreadId);
+      if (activeThreadId === DRAFT_THREAD_ID) {
+        setStreamingText(null);
+      } else {
+        saveConversation(activeProfileId, [], activeThreadId);
+      }
     }
   }, [activeProfileId, activeThreadId, saveConversation]);
 
@@ -781,6 +731,23 @@ export function usePersonaManager(userOverride?: AppUser | null) {
   const sendMessage = useCallback(async (userContent: string) => {
     if (!userContent.trim() || isSending || !activeProfileId) return;
 
+    const trimmed = userContent.trim();
+    let targetThreadId = activeThreadId;
+    let threadTitle: string | undefined;
+
+    if (targetThreadId === DRAFT_THREAD_ID) {
+      targetThreadId = 'thread_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
+      threadTitle = trimmed.length > 28 ? trimmed.slice(0, 28) + '...' : trimmed;
+      setActiveThreadId(targetThreadId);
+    } else {
+      const activeThread = activeProfileThreads.find((t) => t.id === targetThreadId);
+      const isFirstMessage = (activeThread?.messages.length || 0) === 0;
+      threadTitle = activeThread?.title;
+      if (isFirstMessage && (!threadTitle || threadTitle === 'Main Chat' || threadTitle === 'New Chat')) {
+        threadTitle = trimmed.length > 28 ? trimmed.slice(0, 28) + '...' : trimmed;
+      }
+    }
+
     // Check if demo quota is exhausted before proceeding
     if (userQuota.limitReached && !settings.apiKey && !settings.geminiApiKey) {
       const limitMsg: ChatMessage = {
@@ -790,11 +757,10 @@ export function usePersonaManager(userOverride?: AppUser | null) {
         content: `⚠️ Demo limit reached (${userQuota.maxMessages}/${userQuota.maxMessages} messages used). Thank you for testing Memento! Enter your personal API key in BYOK settings to continue unlimited.`,
         timestamp: new Date().toISOString()
       };
-      saveConversation(activeProfileId, [...currentMessages, limitMsg], activeThreadId);
+      saveConversation(activeProfileId, [...currentMessages, limitMsg], targetThreadId, threadTitle);
       return;
     }
 
-    const trimmed = userContent.trim();
     const userMsgId = `user_${Date.now()}`;
     const userMsg: ChatMessage = {
       id: userMsgId,
@@ -804,15 +770,8 @@ export function usePersonaManager(userOverride?: AppUser | null) {
       timestamp: new Date().toISOString()
     };
 
-    const activeThread = activeProfileThreads.find((t) => t.id === activeThreadId);
-    const isFirstMessage = (activeThread?.messages.length || 0) === 0;
-    let threadTitle = activeThread?.title;
-    if (isFirstMessage && (!threadTitle || threadTitle === 'Main Chat' || threadTitle === 'New Chat')) {
-      threadTitle = trimmed.length > 28 ? trimmed.slice(0, 28) + '...' : trimmed;
-    }
-
     const updatedWithUser = [...currentMessages, userMsg];
-    saveConversation(activeProfileId, updatedWithUser, activeThreadId, threadTitle);
+    saveConversation(activeProfileId, updatedWithUser, targetThreadId, threadTitle);
 
     setIsSending(true);
     setStreamingText('');
@@ -878,7 +837,7 @@ export function usePersonaManager(userOverride?: AppUser | null) {
       };
 
       const finalMessages = [...updatedWithUser, assistantMsg];
-      saveConversation(activeProfileId, finalMessages, activeThreadId, threadTitle);
+      saveConversation(activeProfileId, finalMessages, targetThreadId, threadTitle);
       refreshUserQuota();
 
       // Skip background automatic fact extraction if chat response was an error
@@ -992,7 +951,7 @@ export function usePersonaManager(userOverride?: AppUser | null) {
         content: `⚠️ ${(err as Error).message}`,
         timestamp: new Date().toISOString()
       };
-      saveConversation(activeProfileId, [...updatedWithUser, errMsg]);
+      saveConversation(activeProfileId, [...updatedWithUser, errMsg], targetThreadId, threadTitle);
       refreshUserQuota();
     } finally {
       setIsSending(false);

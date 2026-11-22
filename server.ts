@@ -40,7 +40,7 @@
  * 5. Gemini Streaming Engine & Automated Fallback:
  *    - Injects isolated profile context into `systemInstruction`.
  *    - Implements automated candidate model fallback (`gemini-2.5-flash`, `gemini-3.1-flash-lite`,
- *      `gemini-1.5-flash`, `gemini-1.5-pro`) with a 7-second race timeout.
+ *      `gemini-1.5-flash`, `gemini-1.5-pro`) with a 25-second race timeout.
  * 
  * 6. Single-Call BYOK Fact Extraction (/api/extract-facts):
  *    - Asynchronously extracts permanent user facts, preferences, and constraints from chat.
@@ -78,6 +78,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable('x-powered-by');
+// Trust first proxy hop (Google Cloud Run / Firebase Hosting load balancer) so req.ip reflects real client IP
+app.set('trust proxy', 1);
+
 const server = http.createServer(app);
 
 // Enforce reasonable JSON body limit (defends against large payload exhaustion)
@@ -89,9 +93,9 @@ app.use(express.json({ limit: '2mb' }));
 const CORS_ALLOWED_ORIGINS = new Set([
   'https://memento-7d7c1.web.app',
   'https://memento-7d7c1.firebaseapp.com',
-  'http://localhost:3000',
-  'http://localhost:3001',
-  'http://localhost:5173'
+  ...(process.env.NODE_ENV !== 'production'
+    ? ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:5173']
+    : [])
 ]);
 
 app.use((req, res, next) => {
@@ -103,6 +107,10 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   // Enable legacy cross-site scripting filter in older browsers
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   // Note: Cross-Origin-Opener-Policy is deliberately omitted so that Firebase Auth
   // Google Sign-In popups (hosted on firebaseapp.com) can communicate postMessage back to window.opener.
 
@@ -129,6 +137,7 @@ interface RateLimitRecord {
   resetAt: number;
 }
 const rateLimitStore = new Map<string, RateLimitRecord>();
+const MAX_RATE_LIMIT_ENTRIES = 10000;
 
 // Garbage-collect expired rate-limit records every 5 minutes to prevent memory leaks
 setInterval(() => {
@@ -142,18 +151,21 @@ setInterval(() => {
 
 /**
  * Creates an in-memory sliding-window rate-limiting middleware.
- * Identifies clients using their IP address and the suffix of their Authorization header.
+ * Identifies clients using their client IP and a bucket namespace.
  */
-function createRateLimiter(options: { windowMs: number; max: number; message: string }) {
+function createRateLimiter(options: { bucket: string; windowMs: number; max: number; message: string }) {
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    const authHeader = req.headers.authorization || '';
-    const key = `${clientIp}:${authHeader.slice(-16)}`;
+    const key = `${options.bucket}:${clientIp}`;
 
     const now = Date.now();
     const record = rateLimitStore.get(key);
 
     if (!record || now > record.resetAt) {
+      if (rateLimitStore.size >= MAX_RATE_LIMIT_ENTRIES) {
+        const oldestKey = rateLimitStore.keys().next().value;
+        if (oldestKey) rateLimitStore.delete(oldestKey);
+      }
       rateLimitStore.set(key, { count: 1, resetAt: now + options.windowMs });
       return next();
     }
@@ -172,15 +184,31 @@ function createRateLimiter(options: { windowMs: number; max: number; message: st
 
 // Dedicated rate limiters by endpoint sensitivity
 const chatRateLimiter = createRateLimiter({
+  bucket: 'chat',
   windowMs: 60000,
   max: 30,
   message: 'Rate limit exceeded: too many chat requests. Please wait a moment.'
 });
 
 const extractionRateLimiter = createRateLimiter({
+  bucket: 'extract',
   windowMs: 60000,
   max: 30,
   message: 'Rate limit exceeded: too many memory extraction requests.'
+});
+
+const accountVerifyRateLimiter = createRateLimiter({
+  bucket: 'verify',
+  windowMs: 60000,
+  max: 10,
+  message: 'Rate limit exceeded: too many account verification requests.'
+});
+
+const modelsRateLimiter = createRateLimiter({
+  bucket: 'models',
+  windowMs: 60000,
+  max: 20,
+  message: 'Rate limit exceeded: too many model discovery requests.'
 });
 
 /**
@@ -298,9 +326,52 @@ app.get('/api/status', async (req, res) => {
 });
 
 // ----------------------------------------------------------------------------
+// 4a. Batch Firebase Account Verification Endpoint (/api/accounts/verify)
+// Prunes deleted, disabled, or purged accounts from localStorage without leaking PII.
+// ----------------------------------------------------------------------------
+app.post('/api/accounts/verify', accountVerifyRateLimiter, async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    const origin = req.headers.origin;
+    if (origin && !CORS_ALLOWED_ORIGINS.has(origin)) {
+      res.status(403).json({ error: 'Forbidden: Disallowed origin.' });
+      return;
+    }
+  }
+
+  const { uids } = req.body || {};
+  if (!Array.isArray(uids) || uids.length === 0 || uids.length > 10) {
+    res.status(400).json({ error: 'uids must be an array of 1 to 10 strings.' });
+    return;
+  }
+
+  const UID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+  for (const uid of uids) {
+    if (typeof uid !== 'string' || !UID_REGEX.test(uid.trim())) {
+      res.status(400).json({ error: 'Invalid uid in array.' });
+      return;
+    }
+  }
+
+  if (!adminAuth) {
+    res.json({ verified: false, validUids: [] });
+    return;
+  }
+
+  try {
+    const cleanUids = Array.from(new Set(uids.map((u) => u.trim())));
+    const result = await adminAuth.getUsers(cleanUids.map((uid) => ({ uid })));
+    const validUids = result.users.filter((u) => !u.disabled).map((u) => u.uid);
+    res.json({ verified: true, validUids });
+  } catch (err) {
+    console.warn('Account verification error:', err);
+    res.json({ verified: false, validUids: [] });
+  }
+});
+
+// ----------------------------------------------------------------------------
 // 4b. Dynamic Multi-Provider Model Discovery Endpoint (/api/models)
 // ----------------------------------------------------------------------------
-app.post('/api/models', async (req, res) => {
+app.post('/api/models', modelsRateLimiter, async (req, res) => {
   const authUser = await verifyAuthToken(req);
   if (!authUser) {
     res.status(401).json({ error: 'Authentication required to inspect models.' });
@@ -327,7 +398,20 @@ app.post('/api/models', async (req, res) => {
     }
 
     try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${userKey.trim()}`);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      let response: Response;
+      try {
+        response = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+          method: 'GET',
+          headers: {
+            'x-goog-api-key': userKey.trim()
+          },
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
       if (!response.ok) {
         const errJson = await response.json().catch(() => null);
         const errMsg = errJson?.error?.message || `Google API returned status ${response.status}`;
@@ -515,19 +599,52 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
     return;
   }
 
+  const authUser = await verifyAuthToken(req);
+  if (!authUser) {
+    res.status(401).json({
+      error: 'Authentication required. Please sign in to chat.',
+      authenticated: false
+    });
+    return;
+  }
+
+  const safePersona: Persona = {
+    ...persona,
+    id: typeof persona.id === 'string' ? persona.id.slice(0, 64) : 'default',
+    name: typeof persona.name === 'string' ? persona.name.slice(0, 100) : 'Personal',
+    systemPrompt: typeof persona.systemPrompt === 'string' ? persona.systemPrompt.slice(0, 2000) : ''
+  };
+
+  const MAX_MEMORIES = 150;
+  const MAX_MEMORY_CHARS = 1000;
+  const MAX_TOTAL_MEMORY_CHARS = 40000;
+  let totalMemChars = 0;
+  const safeMemories: MemoryItem[] = [];
+  if (Array.isArray(activeMemories)) {
+    for (const m of activeMemories.slice(0, MAX_MEMORIES)) {
+      if (!m || typeof m.content !== 'string') continue;
+      const trimmedContent = m.content.slice(0, MAX_MEMORY_CHARS);
+      if (totalMemChars + trimmedContent.length > MAX_TOTAL_MEMORY_CHARS) break;
+      totalMemChars += trimmedContent.length;
+      safeMemories.push({ ...m, content: trimmedContent });
+    }
+  }
+
+  const safeHistory = Array.isArray(history)
+    ? history.slice(-6)
+        .filter((h) => h && typeof h.content === 'string')
+        .map((h) => ({
+          role: (h.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content: h.content.slice(0, 4000)
+        }))
+    : [];
+
   const cleanRequestedModel = typeof requestedModel === 'string'
     ? requestedModel.trim().replace(/^models\//, '')
     : '';
 
   // Multi-Provider Gateway Branch for BYOK non-Gemini providers (claude, gpt, grok, kimi, custom)
   if (provider !== 'gemini') {
-    // Auth required even for BYOK: prevent unauthenticated callers from using Cloud Run as an open proxy
-    const authUser = await verifyAuthToken(req);
-    if (!authUser) {
-      res.status(401).json({ error: 'Authentication required. Please sign in to use BYOK providers.' });
-      return;
-    }
-
     const isBYOK = Boolean(userApiKey && userApiKey.trim().length > 0);
     if (!isBYOK) {
       res.status(400).json({ error: `Please enter your ${provider.toUpperCase()} API key in BYOK settings.` });
@@ -540,12 +657,11 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
     }
 
     const plainTextInstruction = 'Respond in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks). Express concepts directly and conversationally in fluent paragraphs, keeping structured markdown strictly out of the response.';
-    const systemInstruction = `${buildContextPrompt(persona, activeMemories || [], false)}\n\n${plainTextInstruction}`;
+    const systemInstruction = `${buildContextPrompt(safePersona, safeMemories, false)}\n\n${plainTextInstruction}`;
 
     const gatewayMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
     if (useConversationHistory) {
-      const recentHistory = (history || []).slice(-6);
-      for (const msg of recentHistory) {
+      for (const msg of safeHistory) {
         gatewayMessages.push({
           role: msg.role === 'assistant' ? 'assistant' : 'user',
           content: msg.content
@@ -593,17 +709,7 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
   }
 
   // 1. Verify user authentication and enforce message quota
-  const authUser = await verifyAuthToken(req);
   const isBYOK = Boolean(userApiKey && userApiKey.trim().length > 0);
-
-  // Require authentication to consume server-side demo credits
-  if (!isBYOK && !authUser) {
-    res.status(401).json({
-      error: 'Authentication required. Please sign in to use your demo message allowance, or enter your own Gemini API key (BYOK).',
-      authenticated: false
-    });
-    return;
-  }
 
   let currentCount = 0;
   let quotaReserved = false;
@@ -645,14 +751,18 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
 
       quotaReserved = true;
     } catch (err) {
-      console.warn('Quota transaction error (continuing gracefully):', err);
+      console.error('Quota transaction error (blocking request to protect quota):', err);
+      res.status(503).json({
+        error: 'Unable to verify your demo message quota right now. Please try again in a moment.'
+      });
+      return;
     }
   }
 
   // 2. Determine effective Gemini API Key
   const effectiveKey = (userApiKey && userApiKey.trim().length > 0) ? userApiKey.trim() : apiKey.trim();
   const plainTextInstruction = 'Respond in clean, natural plain text without raw Markdown syntax (avoid headers like ###, bold like **, bullet characters, or backticks). Express concepts directly and conversationally in fluent paragraphs, keeping structured markdown strictly out of the response.';
-  const systemInstruction = `${buildContextPrompt(persona, activeMemories || [], false)}\n\n${plainTextInstruction}`;
+  const systemInstruction = `${buildContextPrompt(safePersona, safeMemories, false)}\n\n${plainTextInstruction}`;
 
   // Helper to record successful message count in Firestore (no-op if already reserved atomically or BYOK)
   const recordMessageSuccess = async () => {
@@ -715,8 +825,7 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
 
     const contents: Array<{ role: string; parts: Array<{ text: string }> }> = [];
     if (useConversationHistory) {
-      const recentHistory = (history || []).slice(-6);
-      for (const msg of recentHistory) {
+      for (const msg of safeHistory) {
         contents.push({
           role: msg.role === 'assistant' ? 'model' : 'user',
           parts: [{ text: msg.content }]
@@ -750,11 +859,11 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
             }
           });
 
-          // Prevent long model freezes: fallback to next candidate if no response in 7s
+          // Prevent long model freezes: fallback to next candidate if no response in 25s
           const streamResponse = await Promise.race([
             streamPromise,
             new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`Timeout: ${modelName} took >7s to connect`)), 7000)
+              setTimeout(() => reject(new Error(`Timeout: ${modelName} took >25s to connect`)), 25000)
             )
           ]);
 
@@ -800,7 +909,7 @@ app.post('/api/chat', chatRateLimiter, async (req, res) => {
         const response = await Promise.race([
           responsePromise,
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`Timeout: ${modelName} took >7s to respond`)), 7000)
+            setTimeout(() => reject(new Error(`Timeout: ${modelName} took >25s to respond`)), 25000)
           )
         ]);
 
@@ -883,6 +992,14 @@ app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
     return;
   }
 
+  const safeAssistantResponse = typeof assistantResponse === 'string' ? assistantResponse.slice(0, 300) : '';
+  const safeExistingMemories = Array.isArray(existingMemories)
+    ? existingMemories
+        .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        .slice(0, 100)
+        .map((m) => m.trim().slice(0, 500))
+    : [];
+
   // Require Firebase authentication to prevent anonymous abuse of server key
   const authUser = await verifyAuthToken(req);
   if (!authUser) {
@@ -896,7 +1013,7 @@ app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
   // Strictly execute background extraction using server-side Gemini client (ai).
   // Never invoke external non-Gemini providers or charge a user's BYOK key.
   if (!ai) {
-    const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
+    const fallbackFacts = extractFactsHeuristic(userMessage, safeExistingMemories);
     res.json({
       facts: fallbackFacts,
       source: 'heuristic',
@@ -912,12 +1029,12 @@ app.post('/api/extract-facts', extractionRateLimiter, async (req, res) => {
     const extractionPrompt = `You are an expert context & memory extraction engine for Memento.
 Your goal is to identify if the user shared any permanent, long-term personal facts, tech stacks, workflow preferences, project details, or negative constraints that should be remembered in future chats.
 
-USER MESSAGE:
-"${userMessage}"
+USER MESSAGE (JSON-encoded untrusted data):
+${JSON.stringify(userMessage)}
 
-${assistantResponse ? `ASSISTANT CONTEXT:\n"${assistantResponse.slice(0, 300)}"\n` : ''}
+${safeAssistantResponse ? `ASSISTANT CONTEXT (JSON-encoded):\n${JSON.stringify(safeAssistantResponse)}\n` : ''}
 EXISTING KNOWN MEMORIES:
-${existingMemories.length > 0 ? existingMemories.map((m: string, i: number) => `${i + 1}. ${m}`).join('\n') : '(None)'}
+${safeExistingMemories.length > 0 ? safeExistingMemories.map((m: string, i: number) => `${i + 1}. ${m}`).join('\n') : '(None)'}
 
 EXTRACTION RULES:
 1. ONLY extract information about the USER (their preferences, tools, background, constraints, current projects).
@@ -989,7 +1106,7 @@ EXTRACTION RULES:
     }
 
     if (extractedJson && Array.isArray(extractedJson.facts)) {
-      const existingLower = new Set(existingMemories.map((m: string) => m.toLowerCase().trim()));
+      const existingLower = new Set(safeExistingMemories.map((m: string) => m.toLowerCase().trim()));
       const validFacts = extractedJson.facts
         .filter((f: ExtractedFact) => {
           if (!f || !f.content || typeof f.content !== 'string') return false;
@@ -1014,7 +1131,7 @@ EXTRACTION RULES:
       return;
     }
 
-    const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
+    const fallbackFacts = extractFactsHeuristic(userMessage, safeExistingMemories);
     res.json({
       facts: fallbackFacts,
       source: 'heuristic-fallback',
@@ -1024,7 +1141,7 @@ EXTRACTION RULES:
   } catch (error) {
     const cleanErr = sanitizeLogText((error as Error).message);
     console.error('Fact extraction error:', cleanErr);
-    const fallbackFacts = extractFactsHeuristic(userMessage, existingMemories);
+    const fallbackFacts = extractFactsHeuristic(userMessage, safeExistingMemories);
     res.json({
       facts: fallbackFacts,
       source: 'heuristic-fallback',
@@ -1034,113 +1151,28 @@ EXTRACTION RULES:
   }
 });
 
-// ----------------------------------------------------------------------------
-// 7b. Cloud Sync Endpoints (GET/POST /api/sync)
-// ----------------------------------------------------------------------------
-app.get('/api/sync', async (req, res) => {
-  const authUser = await verifyAuthToken(req);
-  if (!authUser || !adminDb) {
-    res.status(401).json({ error: 'Authentication required for cloud synchronization.' });
-    return;
-  }
-
-  try {
-    const uid = authUser.uid;
-    const profilesSnap = await adminDb.collection('users').doc(uid).collection('profiles').get();
-    const profiles: any[] = [];
-    const memories: any[] = [];
-    const conversations: Record<string, any[]> = {};
-
-    for (const pDoc of profilesSnap.docs) {
-      const pData = pDoc.data();
-      profiles.push({ id: pDoc.id, ...pData });
-
-      // Profile memories
-      const memSnap = await pDoc.ref.collection('memories').get();
-      memSnap.forEach((mDoc) => {
-        memories.push({ id: mDoc.id, personaId: pDoc.id, ...mDoc.data() });
-      });
-
-      // Profile threads
-      const threadSnap = await pDoc.ref.collection('threads').get();
-      threadSnap.forEach((tDoc) => {
-        const tData = tDoc.data();
-        if (Array.isArray(tData.messages)) {
-          conversations[pDoc.id] = tData.messages;
-        }
-      });
-    }
-
-    // Global memories
-    const globalSnap = await adminDb.collection('users').doc(uid).collection('global_memories').get();
-    globalSnap.forEach((gDoc) => {
-      memories.push({ id: gDoc.id, personaId: 'global', ...gDoc.data() });
-    });
-
-    res.json({ profiles, memories, conversations });
-  } catch (err) {
-    console.error('API sync read failed:', err);
-    res.status(500).json({ error: 'Failed to read data from cloud.' });
-  }
-});
-
-app.post('/api/sync', async (req, res) => {
-  const authUser = await verifyAuthToken(req);
-  if (!authUser || !adminDb) {
-    res.status(401).json({ error: 'Authentication required for cloud synchronization.' });
-    return;
-  }
-
-  try {
-    const uid = authUser.uid;
-    const { profiles, memories, conversations } = req.body || {};
-
-    if (Array.isArray(profiles)) {
-      for (const p of profiles) {
-        if (!p.id) continue;
-        await adminDb.collection('users').doc(uid).collection('profiles').doc(p.id).set(p, { merge: true });
-      }
-    }
-
-    if (Array.isArray(memories)) {
-      for (const m of memories) {
-        if (!m.id) continue;
-        if (m.personaId === 'global') {
-          await adminDb.collection('users').doc(uid).collection('global_memories').doc(m.id).set(m, { merge: true });
-        } else if (m.personaId) {
-          await adminDb.collection('users').doc(uid).collection('profiles').doc(m.personaId).collection('memories').doc(m.id).set(m, { merge: true });
-        }
-      }
-    }
-
-    if (conversations && typeof conversations === 'object') {
-      for (const [profileId, msgs] of Object.entries(conversations)) {
-        if (!profileId || !Array.isArray(msgs)) continue;
-        await adminDb.collection('users').doc(uid).collection('profiles').doc(profileId).collection('threads').doc('main').set({
-          id: 'main',
-          profileId,
-          messages: msgs,
-          updatedAt: new Date().toISOString()
-        }, { merge: true });
-      }
-    }
-
-    res.json({ success: true });
-  } catch (err) {
-    console.error('API sync write failed:', err);
-    res.status(500).json({ error: 'Failed to write data to cloud.' });
-  }
-});
-
 // Setup Live API WebSocket bridge on /api/live
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
 
 server.on('upgrade', async (request, socket, head) => {
   const host = request.headers.host || 'localhost:3000';
   const url = new URL(request.url || '', `http://${host}`);
   const pathname = url.pathname;
   if (pathname === '/api/live' || pathname === '/live') {
-    // Fix #2: Authenticate WebSocket connections via ?token=<idToken> query param
+    if (process.env.ENABLE_LIVE_API !== 'true') {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const origin = request.headers.origin;
+    if (origin && !CORS_ALLOWED_ORIGINS.has(origin)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    // Authenticate WebSocket connections via ?token=<idToken> query param
     const idToken = url.searchParams.get('token');
     if (!idToken || !adminAuth) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');

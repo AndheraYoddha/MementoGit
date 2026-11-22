@@ -4,7 +4,7 @@
  * =================================================================================================
  *
  * PURPOSE:
- * Renders the verbatim Terms of Service and Privacy Policy for Memento.
+ * Renders the verbatim Terms of Service and Privacy Policy for Memento (v4.0.0).
  * Styled in Memento's clean light-mode aesthetic:
  * - Backgrounds: #ffffff / #f7f7f8
  * - Borders: #e5e5e5
@@ -12,7 +12,7 @@
  *
  * FEATURES:
  * 1. Tab Switcher (Terms of Service | Privacy Policy)
- * 2. Back to Sign In / Close action
+ * 2. Back to Sign In / Back to Workspace action
  * 3. Exact verbatim documents with clean semantic headings, bolding, and bullet lists
  * 4. Dual presentation: Full Page (/terms, /privacy) and In-Login Modal
  * =================================================================================================
@@ -27,7 +27,7 @@ import {
   Calendar,
   Building,
   User,
-  ExternalLink
+  Mail
 } from 'lucide-react';
 
 export type LegalDocTab = 'terms' | 'privacy';
@@ -37,13 +37,17 @@ export interface LegalDocsProps {
   mode?: 'page' | 'modal';
   onClose?: () => void;
   onTabChange?: (tab: LegalDocTab) => void;
+  onNavigate?: (path: string) => void;
+  isLoggedIn?: boolean;
 }
 
 export const LegalDocs: React.FC<LegalDocsProps> = ({
   initialTab = 'terms',
   mode = 'page',
   onClose,
-  onTabChange
+  onTabChange,
+  onNavigate,
+  isLoggedIn = false
 }) => {
   const [activeTab, setActiveTab] = useState<LegalDocTab>(initialTab);
 
@@ -55,6 +59,15 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
     setActiveTab(tab);
     if (onTabChange) {
       onTabChange(tab);
+    }
+  };
+
+  const handleNavigatePath = (path: string) => {
+    if (onNavigate) {
+      onNavigate(path);
+    } else if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
     }
   };
 
@@ -70,13 +83,13 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
             </h1>
           </div>
           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-[#ffffff] text-[#111827] border border-[#e5e5e5] shadow-2xs">
-            Version: 2.0.1 (Pre-Release / Beta)
+            Version: 4.0.0 (Early Access / Beta)
           </span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#e5e5e5] text-xs text-gray-600">
           <div className="flex items-center gap-1.5">
             <Calendar className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-            <span>Effective Date: <strong>20th November 2026</strong></span>
+            <span>Effective Date: <strong>22nd November 2026</strong></span>
           </div>
           <div className="flex items-center gap-1.5">
             <Building className="w-3.5 h-3.5 text-gray-400 shrink-0" />
@@ -84,8 +97,12 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           </div>
           <div className="flex items-center gap-1.5">
             <User className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-            <span>Operator: <strong>Arman Rajaratnam</strong></span>
+            <span>Operator: <strong>Arman Rajaratnam, Chennai, Tamil Nadu, India</strong></span>
           </div>
+        </div>
+        <div className="pt-1 text-xs text-gray-600 flex items-center gap-1.5 border-t border-[#e5e5e5]">
+          <Mail className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+          <span>Contact: <a href="mailto:armanrajaratnam@gmail.com" className="text-[#111827] underline underline-offset-2 font-medium">armanrajaratnam@gmail.com</a></span>
         </div>
       </header>
 
@@ -96,21 +113,21 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           Acceptance of Terms
         </h2>
         <p>
-          Welcome to Memento ("Re-live your memories through a different lens"). By creating an account, signing in, or using the Memento web application and related services (collectively, the "Service"), you agree to be bound by these Terms of Service ("Terms") and our Privacy Policy. If you do not agree to these Terms, do not sign up for or use the Service.
+          Welcome to Memento ("Re-live your memories through a different lens"). By creating an account, signing in, accepting our pre-authentication consent prompt, or using the Memento web application and related services (collectively, the "Service"), you agree to be bound by these Terms of Service ("Terms") and our Privacy Policy. If you do not agree to these Terms, do not sign up for or use the Service.
         </p>
         <p>
           These Terms constitute a binding agreement between you and Arman Rajaratnam ("Memento", "we", "us", or "our").
         </p>
       </section>
 
-      {/* 2. Eligibility */}
+      {/* 2. Eligibility & Pre-Authentication Consent */}
       <section className="space-y-2">
         <h2 className="text-base font-bold text-[#111827] flex items-center gap-2">
           <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#f7f7f8] border border-[#e5e5e5] text-[#111827] text-xs font-semibold">2</span>
-          Eligibility
+          Eligibility & Pre-Authentication Consent
         </h2>
         <p>
-          You must be at least 18 years of age and capable of forming a binding contract under applicable law to use Memento. By registering an account, you represent and warrant that you meet this age requirement.
+          You must be at least 18 years of age and capable of forming a binding contract under applicable law to use Memento. Before registering an Email/Password account or connecting a new Google Sign-In account, you must actively confirm your age and accept these Terms and our Privacy Policy. By registering an account, you represent and warrant that you meet this age requirement.
         </p>
       </section>
 
@@ -122,13 +139,13 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
         </h2>
         <ul className="list-disc pl-5 space-y-2 text-[#111827]">
           <li>
-            <strong>Personal, Single-User License:</strong> Memento is designed as a personal workspace under an "One Account, Many Personas" model. Each account is strictly for one individual user. You may not share login credentials, pool subscriptions across multiple people, or resell access to your account.
+            <strong>Personal, Single-User License:</strong> Memento is designed as a personal workspace under a "One Account, Many Personas" model. Each account is strictly for one individual user. You may not share login credentials, pool subscriptions across multiple people, or resell access to your account.
           </li>
           <li>
-            <strong>Account Security:</strong> You are responsible for maintaining the confidentiality of your login credentials (Google Sign-In or Email/Password) and for all activity that occurs under your account.
+            <strong>Account Security & Device Account Chooser:</strong> You are responsible for maintaining the confidentiality of your login credentials (Google Sign-In or Email/Password) and for all activity that occurs under your account. For returning-user convenience, Memento may display a local "Choose an account" screen using non-sensitive account labels stored in your browser. You should remove saved accounts on shared or public devices.
           </li>
           <li>
-            <strong>Profiles & Context Separation:</strong> You may create isolated workspaces ("Profiles") to separate different contexts (such as Work, Personal, Health, or Creative Writing). Each Profile maintains its own isolated memory bank, and you are solely responsible for the prompts, facts, and JSON memory files you store or import into each Profile.
+            <strong>Profiles & Strict Context Separation:</strong> You may create isolated workspaces ("Profiles") to separate different contexts (such as Work, Personal, Health, or Creative Writing). Each Profile maintains its own strictly isolated memory bank and conversation threads, and you are solely responsible for the prompts, facts, and JSON memory files you store or import into each Profile.
           </li>
         </ul>
       </section>
@@ -141,29 +158,32 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
         </h2>
         <ul className="list-disc pl-5 space-y-2 text-[#111827]">
           <li>
-            <strong>Pre-Release / Beta Access:</strong> Memento v2.0.1 is currently offered as an early-access release. Features, profile caps (currently up to 2 Profiles on the free demo tier), and message quotas (currently 50 server-sponsored demo messages per account) may change, reset, or be discontinued at any time without prior notice.
+            <strong>Early Access / Beta Release:</strong> Memento v4.0.0 is currently offered as an early-access release. Features, profile caps (currently up to 2 Profiles on the free beta tier), and message quotas (currently 50 server-sponsored demo messages per account) may change, reset, or be discontinued at any time without prior notice.
           </li>
           <li>
-            <strong>No Uptime Guarantee:</strong> While Memento runs on cloud infrastructure, we do not guarantee uninterrupted, error-free, or continuous availability during this pre-release phase.
+            <strong>No Uptime Guarantee:</strong> While Memento runs on cloud infrastructure, we do not guarantee uninterrupted, error-free, or continuous availability during this early-access phase.
           </li>
         </ul>
       </section>
 
-      {/* 5. Bring-Your-Own-Key (BYOK) & Third-Party AI Models */}
+      {/* 5. Bring-Your-Own-Key (BYOK) & Multi-Provider AI Models */}
       <section className="space-y-2.5">
         <h2 className="text-base font-bold text-[#111827] flex items-center gap-2">
           <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#f7f7f8] border border-[#e5e5e5] text-[#111827] text-xs font-semibold">5</span>
-          Bring-Your-Own-Key (BYOK) & Third-Party AI Models
+          Bring-Your-Own-Key (BYOK) & Multi-Provider AI Models
         </h2>
         <ul className="list-disc pl-5 space-y-2 text-[#111827]">
           <li>
-            <strong>Model-Agnostic Interface:</strong> Memento acts as an application and memory-management layer, not an AI model provider. You may connect your own third-party API keys (such as Google Gemini or other supported providers as enabled) to generate responses beyond the built-in demo quota.
+            <strong>Model-Agnostic Interface:</strong> Memento acts as an application and memory-management layer, not an AI model provider. Beyond the built-in server demo quota, you may connect your own third-party API keys across supported providers — including Google Gemini, Anthropic Claude, OpenAI GPT, xAI Grok, Moonshot Kimi, and Custom OpenAI-compatible endpoints (such as OpenRouter, DeepSeek, Groq, Together, or compatible /v1 APIs).
           </li>
           <li>
-            <strong>Your Responsibility for API Keys:</strong> You represent that any API key you connect is legitimately obtained and authorized for your use. You are solely responsible for all usage fees, rate limits, billing charges, and compliance with the Terms of Service and Acceptable Use Policies of your chosen AI provider(s).
+            <strong>Your Responsibility for API Keys & Billing:</strong> You represent that any API key or custom endpoint you connect is legitimately obtained and authorized for your use. Consumer chat subscriptions (such as ChatGPT Plus, Claude Pro, or Gemini Advanced) are separate from developer APIs. You are solely responsible for all third-party usage fees, prepaid developer credits, rate limits, billing charges, and compliance with the Terms of Service and Acceptable Use Policies of your chosen AI provider(s).
           </li>
           <li>
-            <strong>Key Handling:</strong> When you enter a BYOK key in Memento, it is saved locally in your browser storage (localStorage) for session convenience and transmitted over HTTPS to Memento's server solely in memory to complete your request. You should not enter personal API keys on shared or public devices.
+            <strong>Single-Call BYOK Architecture:</strong> When you chat using a BYOK key, Memento uses your key strictly for your primary chat responses and live model discovery. Background automatic fact extraction runs on Memento's own server-side Gemini API key so your external BYOK key is not billed a second time for background memory extraction.
+          </li>
+          <li>
+            <strong>Key Handling & Custom Endpoint Restrictions:</strong> When you enter a BYOK key in Memento, it is saved locally in your browser storage (localStorage) for session convenience and transmitted over encrypted HTTPS to Memento's authenticated backend proxy strictly in memory to complete your request. Do not enter personal API keys on shared or public devices. Custom API Base URLs must use HTTPS in production and may not target private networks, loopback addresses, or internal cloud metadata endpoints.
           </li>
         </ul>
       </section>
@@ -196,7 +216,8 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
         <p>You agree not to use Memento to:</p>
         <ul className="list-disc pl-5 space-y-1.5 text-[#111827]">
           <li>Violate any applicable local, national, or international law or regulation;</li>
-          <li>Bypass or attempt to circumvent demo message quotas, rate limits, profile limits, or authentication controls;</li>
+          <li>Bypass or attempt to circumvent demo message quotas, rate limits, profile limits, SSRF protections, or authentication controls;</li>
+          <li>Use Memento's backend proxy to probe private networks, cloud metadata endpoints, or unauthorized third-party hosts;</li>
           <li>Reverse-engineer, scrape, probe, or disrupt Memento's servers, APIs, WebSocket endpoints, or database security rules;</li>
           <li>Generate or distribute unlawful, abusive, defamatory, infringing, or harmful material, or use the Service in violation of underlying AI model safety policies.</li>
         </ul>
@@ -239,7 +260,7 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           Suspension & Termination
         </h2>
         <p>
-          You may stop using Memento at any time and request deletion of your account and stored data by emailing <a href="mailto:armanrajaratnam@gmail.com" className="text-[#111827] font-semibold underline underline-offset-2">armanrajaratnam@gmail.com</a>. We reserve the right to suspend or terminate your access immediately if you violate these Terms, abuse demo quotas, or compromise platform security.
+          You may stop using Memento at any time and request complete deletion of your account and stored data by emailing <a href="mailto:armanrajaratnam@gmail.com" className="text-[#111827] font-semibold underline underline-offset-2">armanrajaratnam@gmail.com</a>. We reserve the right to suspend or terminate your access immediately if you violate these Terms, abuse demo quotas, or compromise platform security.
         </p>
       </section>
 
@@ -250,7 +271,7 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           Changes to Terms & Governing Law
         </h2>
         <p>
-          We may update these Terms as Memento evolves. If we make material changes, we will update the "Effective Date" above and notify you within the application. Continued use of Memento after an update constitutes acceptance of the revised Terms.
+          We may update these Terms as Memento evolves. If we make material changes, we will update the "Effective Date" and version above and notify you within the application. Continued use of Memento after an update constitutes acceptance of the revised Terms.
         </p>
         <p>
           These Terms shall be governed by and construed in accordance with the laws of India, with exclusive jurisdiction vested in the courts of Chennai, Tamil Nadu, India.
@@ -274,13 +295,13 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
             </h1>
           </div>
           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-[#ffffff] text-[#111827] border border-[#e5e5e5] shadow-2xs">
-            Version: 2.0.1 (Pre-Release / Beta)
+            Version: 4.0.0 (Early Access / Beta)
           </span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#e5e5e5] text-xs text-gray-600">
           <div className="flex items-center gap-1.5">
             <Calendar className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-            <span>Effective Date: <strong>20th November 2026</strong></span>
+            <span>Effective Date: <strong>22nd November 2026</strong></span>
           </div>
           <div className="flex items-center gap-1.5">
             <Building className="w-3.5 h-3.5 text-gray-400 shrink-0" />
@@ -291,6 +312,10 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
             <span>Data Fiduciary / Operator: <strong>Arman Rajaratnam, Chennai, Tamil Nadu, India</strong></span>
           </div>
         </div>
+        <div className="pt-1 text-xs text-gray-600 flex items-center gap-1.5 border-t border-[#e5e5e5]">
+          <Mail className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+          <span>Privacy & Grievance Email: <a href="mailto:armanrajaratnam@gmail.com" className="text-[#111827] underline underline-offset-2 font-medium">armanrajaratnam@gmail.com</a></span>
+        </div>
       </header>
 
       {/* 1. Overview & Commitment */}
@@ -300,7 +325,7 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           Overview & Commitment
         </h2>
         <p>
-          Memento ("Re-live your memories through a different lens") respects your privacy and is engineered around context isolation and user data portability. This Privacy Policy explains what personal data we collect when you sign up for and use Memento (<a href="https://memento-7d7c1.web.app" target="_blank" rel="noopener noreferrer" className="text-[#111827] underline underline-offset-2">https://memento-7d7c1.web.app</a>), how your Profile memories and AI requests are processed, who receives data to make the Service work, and how you can export or delete your data.
+          Memento ("Re-live your memories through a different lens") respects your privacy and is engineered around strict context isolation and user data portability. This Privacy Policy explains what personal data we collect when you sign up for and use Memento (<a href="https://memento-7d7c1.web.app" target="_blank" rel="noopener noreferrer" className="text-[#111827] underline underline-offset-2">https://memento-7d7c1.web.app</a>), how your Profile memories and AI requests are processed, who receives data to make the Service work, and how you can export or delete your data.
         </p>
         <p className="font-semibold text-[#111827]">
           We never sell your personal data, conversation history, or Profile memories to third parties or advertisers.
@@ -316,21 +341,21 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
         <p>When you create an account and use Memento, we collect only the data required to provide the Service:</p>
         <ul className="list-disc pl-5 space-y-2 text-[#111827]">
           <li>
-            <strong>Account & Identity Data (via Firebase Authentication):</strong> If you sign in with Google, we receive your email address, display name, profile picture URL, and unique Firebase User ID (<code>uid</code>). If you sign up with Email/Password, we store your email address and encrypted authentication credentials managed by Firebase Authentication.
+            <strong>Account & Identity Data (via Firebase Authentication):</strong> If you sign in with Google, we receive your email address, display name, profile picture URL, and unique Firebase User ID (<code>uid</code>). If you sign up with Email/Password, we store your email address and encrypted authentication credentials managed by Firebase Authentication. New users must accept our Terms and Privacy Policy before Google Sign-In or account creation proceeds.
           </li>
           <li>
-            <strong>Workspace & Memory Data (stored in Cloud Firestore):</strong>
+            <strong>Workspace & Memory Data (stored in Cloud Firestore):</strong> Your isolated workspace records, including:
             <ul className="list-disc pl-5 mt-1.5 space-y-1 text-gray-700">
-              <li>Profile names and settings you create (such as "Personal," "Work," or "Health");</li>
+              <li>Profile names, emojis, and settings you create (such as "Personal," "Work," or "Health");</li>
               <li>Structured memory facts (<code>preference</code>, <code>constraint</code>, <code>stack</code>, <code>project</code>, <code>fact</code>, <code>instruction</code>) added manually by you, imported via JSON, or automatically extracted from your chats;</li>
               <li>Conversation threads and messages within each isolated Profile.</li>
             </ul>
           </li>
           <li>
-            <strong>Usage & Quota Metadata:</strong> Message counters (tracking your demo message usage up to the 50-message limit), timestamps, and basic technical logs (such as HTTP status codes and rate-limit events) needed to prevent abuse and maintain stability.
+            <strong>Usage, Consent & Quota Metadata:</strong> Message counters (tracking your demo message usage up to the 50-message limit), consent acceptance timestamps (<code>consentAcceptedAt</code> and <code>termsVersion</code>), last-active timestamps, and basic technical logs (such as HTTP status codes and rate-limit events) needed to prevent abuse and maintain stability.
           </li>
           <li>
-            <strong>Local Browser Storage (localStorage):</strong> We use browser localStorage to store UI preferences and—if you use Bring-Your-Own-Key (BYOK)—your locally saved third-party API key so you do not have to re-enter it on every visit.
+            <strong>Local Browser Storage (localStorage):</strong> We use browser localStorage on your device to store: (a) UI preferences and active model settings; (b) if you use Bring-Your-Own-Key (BYOK), your locally saved third-party API key and custom endpoint URL so you do not have to re-enter them on every visit; and (c) non-sensitive saved account metadata (<code>uid</code>, <code>email</code>, <code>displayName</code>, <code>photoURL</code>, and sign-in provider — never passwords or auth tokens) to power the returning-user "Choose an account" screen. You may remove any saved account card at any time.
           </li>
         </ul>
       </section>
@@ -343,19 +368,19 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
         </h2>
         <ul className="list-disc pl-5 space-y-2 text-[#111827]">
           <li>
-            <strong>Purpose of Processing:</strong> We process your data solely to authenticate your account, isolate and retrieve your Profile memories, generate AI responses, enforce fair-use quotas, and secure the platform.
+            <strong>Purpose of Processing:</strong> We process your data solely to authenticate your account, verify active account status, isolate and retrieve your Profile memories, generate AI responses, enforce fair-use quotas, and secure the platform.
           </li>
           <li>
             <strong>Strict Profile Isolation:</strong> Each memory record is tagged to your unique User ID (<code>uid</code>) and active Profile ID (<code>personaId</code>). Memories from one Profile are strictly isolated and are never shared with or injected into another Profile.
           </li>
           <li>
-            <strong>Pure Memento Mode:</strong> By default, Memento sends only your active Profile's stored memory facts and your current prompt to the AI model—rather than re-transmitting your entire past chat transcript—giving you transparent control over what context the AI uses.
+            <strong>Pure Memento Mode & Transparency:</strong> By default, Memento sends only your active Profile's stored memory facts and your current prompt to the AI model — rather than re-transmitting your entire past chat transcript — giving you transparent control over what context the AI uses. You can inspect injected memories on any reply via the collapsible "Used X memories" tray and "View Generation Code" inspector.
           </li>
           <li>
-            <strong>Automatic Fact Extraction:</strong> During chat, a background AI pass analyzes your recent exchange to extract or update concise factual preferences for your active Profile. You can view, edit, delete, or export these facts anytime inside the Memory Drawer.
+            <strong>Automatic Fact Extraction (Single-Call BYOK Rule):</strong> After an AI reply completes, a background AI pass analyzes your recent exchange to extract or update concise factual preferences for your active Profile. This background extraction runs exclusively using Memento's server-side Google Gemini API key (never your external BYOK key) and does not count against your 50-message demo quota. You can view, edit, delete, or export extracted facts anytime inside the Memory Drawer.
           </li>
           <li>
-            <strong>BYOK Key Transmission:</strong> When you send a message using your own API key, the key is transmitted over encrypted HTTPS to Memento's backend proxy, used strictly in-memory to call your chosen AI provider, redacted from server error logs, and never written to our database or disk.
+            <strong>BYOK Key Transmission:</strong> When you send a message or discover models using your own API key, the key is transmitted over encrypted HTTPS to Memento's authenticated backend proxy, used strictly in memory to call your chosen AI provider, redacted from server logs and error messages, and never written to our database or disk.
           </li>
         </ul>
       </section>
@@ -374,12 +399,12 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           <li>
             <strong>AI Model Providers:</strong> When you submit a prompt, your prompt text and active Profile facts are sent via Memento's backend proxy to the active AI model provider:
             <ul className="list-disc pl-5 mt-1.5 space-y-1 text-gray-700">
-              <li><strong>Default Demo Mode:</strong> Processed via the Google Gemini API.</li>
-              <li><strong>BYOK Mode:</strong> Processed via the provider whose API key you supply (such as Google Gemini, or other supported providers as added).</li>
+              <li><strong>Default Demo Mode & Background Fact Extraction:</strong> Processed via the Google Gemini API.</li>
+              <li><strong>BYOK Mode:</strong> Processed via the provider whose API key you supply — Google Gemini, Anthropic Claude, OpenAI GPT, xAI Grok, Moonshot Kimi, or your configured Custom OpenAI-compatible provider (such as OpenRouter, DeepSeek, Groq, or Together).</li>
             </ul>
           </li>
           <li>
-            <strong>No Training on Your Data:</strong> Memento does not use your chats or memories to train AI models. Under standard commercial API terms (including Google Gemini API), API prompts and responses are not used by the provider to train foundation models.
+            <strong>No Training on Your Data:</strong> Memento does not use your chats or memories to train AI models. Under standard commercial API terms (including Google Gemini, Anthropic, OpenAI, and xAI APIs), commercial API prompts and responses are not used by the provider to train foundation models. If you configure a custom third-party endpoint, that provider's own data handling terms apply.
           </li>
         </ul>
       </section>
@@ -396,13 +421,13 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
             <strong>Encryption:</strong> All network traffic between your browser, Memento's server, Firebase, and AI providers is encrypted in transit via HTTPS/TLS. Data stored in Google Cloud Firestore is encrypted at rest.
           </li>
           <li>
-            <strong>Database & Endpoint Access Isolation:</strong> Cloud Firestore Security Rules enforce strict owner-only access (<code>request.auth.uid == userId</code>), and backend HTTP and WebSocket routes verify cryptographic Firebase ID tokens on every request.
+            <strong>Database & Endpoint Access Isolation:</strong> Cloud Firestore Security Rules enforce strict owner-only access (<code>request.auth.uid == userId</code>) and block client-side tampering with quota or system fields. Backend HTTP and WebSocket (<code>/api/live</code>) routes verify cryptographic Firebase ID tokens on every protected request, including BYOK requests.
           </li>
           <li>
-            <strong>Sanitization & Rate Limiting:</strong> Imported JSON memory files and text inputs are sanitized against script injection and prototype pollution, and API routes are protected by per-user rate limits.
+            <strong>SSRF, Secret Redaction & Input Sanitization:</strong> Custom BYOK endpoints are validated against private network ranges, loopback/metadata addresses, and HTTP redirects. API keys and bearer tokens are automatically redacted from server error logs. Imported JSON memory files and text inputs are sanitized against XSS script injection and prototype pollution, and API routes are protected by per-user rate limits and a strict CORS allowlist.
           </li>
           <li>
-            <strong>Limitations:</strong> No system is 100% immune to risk. Because BYOK keys are stored in browser localStorage in v2.0.1, anyone with physical or malicious script access to your unlocked browser profile could access that local storage.
+            <strong>Limitations:</strong> No system is 100% immune to risk. Because BYOK keys and saved account chooser labels are stored in browser localStorage in v4.0.0, anyone with physical or malicious script access to your unlocked browser profile could access that local storage.
           </li>
         </ul>
       </section>
@@ -416,10 +441,10 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
         <p>In alignment with India's Digital Personal Data Protection (DPDP) Act, 2023 and global privacy standards, you have the right to:</p>
         <ul className="list-disc pl-5 space-y-2 text-[#111827]">
           <li>
-            <strong>Access & Portability:</strong> View all facts the AI knows about you via the Memory Drawer and Used X memories indicators, and download a full copy of your Profile memories as a JSON file at any time.
+            <strong>Access & Portability:</strong> View all facts the AI knows about you via the Memory Drawer and "Used X memories" indicators, and download a full copy of your Profile memories as a JSON file at any time.
           </li>
           <li>
-            <strong>Correction & Control:</strong> Edit or delete individual memory facts or clear conversation threads directly inside the app.
+            <strong>Correction & Control:</strong> Edit or delete individual memory facts, delete Profiles, or delete conversation threads directly inside the app.
           </li>
           <li>
             <strong>Withdrawal of Consent & Erasure (Account Deletion):</strong> You may withdraw your consent and request complete deletion of your Memento account, Profiles, chat threads, and stored memories by emailing <a href="mailto:armanrajaratnam@gmail.com" className="text-[#111827] font-semibold underline underline-offset-2">armanrajaratnam@gmail.com</a> from your registered email address. Verified deletion requests are processed within 7 business days (subject to minimal system/security log retention required by law).
@@ -448,7 +473,7 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           Changes to This Policy & Contact Information
         </h2>
         <p>
-          We may revise this Privacy Policy as we add new features (such as additional BYOK providers or self-serve account deletion tools). Material updates will be posted with a revised Effective Date inside the app.
+          We may revise this Privacy Policy as we add new features (such as self-serve account deletion tools, per-profile extraction toggles, or new regional controls). Material updates will be posted with a revised Effective Date and version inside the app.
         </p>
         <div className="p-4 rounded-xl bg-[#f7f7f8] border border-[#e5e5e5] space-y-1.5 text-xs text-[#111827]">
           <div className="font-bold text-sm">Privacy & Grievance Contact:</div>
@@ -531,7 +556,7 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
 
           {/* Modal Footer */}
           <div className="px-5 py-3.5 border-t border-[#e5e5e5] bg-[#f7f7f8] flex items-center justify-between text-xs text-gray-500">
-            <span>Memento v2.0.1 (Beta)</span>
+            <span>Memento v4.0.0 (Beta)</span>
             {onClose && (
               <button
                 type="button"
@@ -574,13 +599,13 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
                 if (onClose) {
                   onClose();
                 } else {
-                  window.location.href = '/';
+                  handleNavigatePath('/');
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-[#f7f7f8] hover:bg-gray-200 border border-[#e5e5e5] text-[#111827] transition cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Sign In</span>
+              <span>{isLoggedIn ? 'Back to Workspace' : 'Back to Sign In'}</span>
             </button>
           </div>
         </div>
@@ -603,7 +628,31 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
           <div>
             &copy; {new Date().getFullYear()} Memento by Arman Rajaratnam. All rights reserved.
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => handleNavigatePath('/about')}
+              className="hover:text-[#111827] transition underline underline-offset-2 cursor-pointer"
+            >
+              About Memento
+            </button>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => handleNavigatePath('/faq')}
+              className="hover:text-[#111827] transition underline underline-offset-2 cursor-pointer"
+            >
+              FAQ
+            </button>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => handleNavigatePath('/support')}
+              className="hover:text-[#111827] transition underline underline-offset-2 cursor-pointer"
+            >
+              Support
+            </button>
+            <span>·</span>
             <button
               type="button"
               onClick={() => handleSelectTab('terms')}
@@ -623,13 +672,6 @@ export const LegalDocs: React.FC<LegalDocsProps> = ({
             >
               Privacy Policy
             </button>
-            <span>·</span>
-            <a
-              href="mailto:armanrajaratnam@gmail.com"
-              className="hover:text-[#111827] transition underline underline-offset-2"
-            >
-              Contact
-            </a>
           </div>
         </div>
       </footer>
